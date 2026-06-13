@@ -1,0 +1,12 @@
+.next/
+.next-dev/
+.vscode
+cache/
+coverage/
+node_modules/
+dist/
+build/
+.pnpm-store/
+.claude/
+.worktrees/
+storybook-static/
