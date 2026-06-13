@@ -1,6 +1,6 @@
 'use client';
 
-import { createSolanaRpc } from '@solana/kit';
+import { ApiPromise, WsProvider } from '@polkadot/api';
 import { Cluster, clusterFromSlug, clusterName, ClusterStatus, clusterUrl, DEFAULT_CLUSTER } from '@utils/cluster';
 import { localStorageIsAvailable } from '@utils/local-storage';
 import { ReadonlyURLSearchParams, usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -25,10 +25,12 @@ export interface ClusterInfo {
     epochSchedule: EpochSchedule;
     epochInfo: EpochInfo;
     genesisHash: string;
+    // DNC chain metadata
+    chainName: string;
+    specVersion: number;
 }
 
 type Dispatch = (action: Action) => void;
-
 type SetShowModal = React.Dispatch<React.SetStateAction<boolean>>;
 
 interface State {
@@ -38,7 +40,12 @@ interface State {
     status: ClusterStatus;
 }
 
-const DEFAULT_CUSTOM_URL = 'http://localhost:8899';
+const DEFAULT_CUSTOM_URL = 'ws://localhost:9944';
+
+// Aura block time in ms for the DNC chain (6 seconds = standard Substrate default)
+const DNC_SLOT_DURATION_MS = 6000n;
+// Display period: group blocks into logical "sessions" of this size for UI purposes
+const DNC_BLOCKS_PER_SESSION = 600n;
 
 function clusterReducer(state: State, action: Action): State {
     switch (action.status) {
@@ -47,9 +54,8 @@ function clusterReducer(state: State, action: Action): State {
             if (state.cluster !== action.cluster || state.customUrl !== action.customUrl) return state;
             return action;
         }
-        case ClusterStatus.Connecting: {
+        case ClusterStatus.Connecting:
             return action;
-        }
     }
 }
 
@@ -67,19 +73,6 @@ export const ModalContext = createContext<[boolean, SetShowModal] | undefined>(u
 export const StateContext = createContext<State | undefined>(undefined);
 export const DispatchContext = createContext<Dispatch | undefined>(undefined);
 
-const WHITELISTED_RPCS = [
-    // Used for solana.com live code example
-    'engine.mirror.ad',
-];
-
-function isWhitelistedRpc(url: string) {
-    try {
-        return WHITELISTED_RPCS.includes(new URL(url).hostname);
-    } catch (_e) {
-        return false;
-    }
-}
-
 type ClusterProviderProps = { children: React.ReactNode };
 export function ClusterProvider({ children }: ClusterProviderProps) {
     const [state, dispatch] = useReducer(clusterReducer, {
@@ -92,22 +85,17 @@ export function ClusterProvider({ children }: ClusterProviderProps) {
     const cluster = parseQuery(searchParams);
     const enableCustomUrl =
         cluster === Cluster.Custom ||
-        (localStorageIsAvailable() && localStorage.getItem('enableCustomUrl') !== null) ||
-        isWhitelistedRpc(state.customUrl);
+        (localStorageIsAvailable() && localStorage.getItem('enableCustomUrl') !== null);
 
-    // `|| undefined` converts an empty string to undefined, so `??` falls back to state.customUrl
     const customUrl = (enableCustomUrl ? searchParams?.get('customUrl') || undefined : undefined) ?? state.customUrl;
     const pathname = usePathname();
     const router = useRouter();
 
-    // Remove customUrl param if dev setting is disabled
     useEffect(() => {
         if (!enableCustomUrl && searchParams?.has('customUrl')) {
             const newSearchParams = new URLSearchParams();
             searchParams.forEach((value, key) => {
-                if (key === 'customUrl') {
-                    return;
-                }
+                if (key === 'customUrl') return;
                 newSearchParams.set(key, value);
             });
             const nextQueryString = newSearchParams.toString();
@@ -115,7 +103,6 @@ export function ClusterProvider({ children }: ClusterProviderProps) {
         }
     }, [enableCustomUrl]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    // Reconnect to cluster when params change
     useEffect(() => {
         updateCluster(dispatch, cluster, customUrl);
     }, [cluster, customUrl]);
@@ -130,69 +117,79 @@ export function ClusterProvider({ children }: ClusterProviderProps) {
 }
 
 async function updateCluster(dispatch: Dispatch, cluster: Cluster, customUrl: string) {
-    dispatch({
-        cluster,
-        customUrl,
-        status: ClusterStatus.Connecting,
-    });
+    dispatch({ cluster, customUrl, status: ClusterStatus.Connecting });
+
+    let api: ApiPromise | undefined;
 
     try {
-        // validate url
-        new URL(customUrl);
+        const wsUrl = clusterUrl(cluster, customUrl);
+        const provider = new WsProvider(wsUrl);
+        api = await ApiPromise.create({ provider });
 
-        const transportUrl = clusterUrl(cluster, customUrl);
-        const rpc = createSolanaRpc(transportUrl);
-
-        const [firstAvailableBlock, epochSchedule, epochInfo, genesisHash] = await Promise.all([
-            rpc.getFirstAvailableBlock().send(),
-            rpc.getEpochSchedule().send(),
-            rpc.getEpochInfo().send(),
-            rpc.getGenesisHash().send(),
+        const [header, runtimeVersion] = await Promise.all([
+            api.rpc.chain.getHeader(),
+            api.rpc.state.getRuntimeVersion(),
         ]);
+
+        const blockHeight = BigInt(header.number.toNumber());
+        const genesisHash = api.genesisHash.toHex();
+        const chainName = (await api.rpc.system.chain()).toString();
+        const specVersion = runtimeVersion.specVersion.toNumber();
+
+        // Aura-based DNC chain — derive slot from block number and slot duration
+        // Aura slot duration is in ms; each block = one slot
+        let slotDuration = DNC_SLOT_DURATION_MS;
+        try {
+            const durOpt = api.consts.aura?.slotDuration;
+            if (durOpt) slotDuration = BigInt(durOpt.toString());
+        } catch {
+            // Use default
+        }
+
+        // For display purposes, map blocks to "sessions" (no staking/BABE on DNC chain)
+        const currentSession = blockHeight / DNC_BLOCKS_PER_SESSION;
+        const slotIndexInSession = blockHeight % DNC_BLOCKS_PER_SESSION;
 
         dispatch({
             cluster,
             clusterInfo: {
-                epochInfo,
-                // These are incorrectly typed as unknown
-                // See https://github.com/solana-labs/solana-web3.js/issues/1389
-                epochSchedule: epochSchedule as EpochSchedule,
-                firstAvailableBlock: firstAvailableBlock as bigint,
+                chainName,
+                epochInfo: {
+                    absoluteSlot: blockHeight,
+                    blockHeight,
+                    epoch: currentSession,
+                    slotIndex: slotIndexInSession,
+                    slotsInEpoch: DNC_BLOCKS_PER_SESSION,
+                },
+                epochSchedule: {
+                    firstNormalEpoch: 0n,
+                    firstNormalSlot: 0n,
+                    slotsPerEpoch: DNC_BLOCKS_PER_SESSION,
+                },
+                firstAvailableBlock: 1n,
                 genesisHash,
+                specVersion,
             },
             customUrl,
             status: ClusterStatus.Connected,
         });
     } catch (error) {
-        if (cluster !== Cluster.Custom) {
-            Logger.error(error, {
-                clusterUrl: clusterUrl(cluster, customUrl),
-            });
-        }
-        dispatch({
-            cluster,
-            customUrl,
-            status: ClusterStatus.Failure,
-        });
+        Logger.error(error, { clusterUrl: clusterUrl(cluster, customUrl) });
+        dispatch({ cluster, customUrl, status: ClusterStatus.Failure });
+    } finally {
+        await api?.disconnect();
     }
 }
 
 export function useUpdateCustomUrl() {
     const dispatch = useContext(DispatchContext);
-    if (!dispatch) {
-        throw new Error(`useUpdateCustomUrl must be used within a ClusterProvider`);
-    }
-
-    return (customUrl: string) => {
-        updateCluster(dispatch, Cluster.Custom, customUrl);
-    };
+    if (!dispatch) throw new Error('useUpdateCustomUrl must be used within a ClusterProvider');
+    return (customUrl: string) => updateCluster(dispatch, Cluster.Custom, customUrl);
 }
 
 export function useCluster() {
     const context = useContext(StateContext);
-    if (!context) {
-        throw new Error(`useCluster must be used within a ClusterProvider`);
-    }
+    if (!context) throw new Error('useCluster must be used within a ClusterProvider');
     return {
         ...context,
         name: clusterName(context.cluster),
@@ -202,8 +199,6 @@ export function useCluster() {
 
 export function useClusterModal() {
     const context = useContext(ModalContext);
-    if (!context) {
-        throw new Error(`useClusterModal must be used within a ClusterProvider`);
-    }
+    if (!context) throw new Error('useClusterModal must be used within a ClusterProvider');
     return context;
 }

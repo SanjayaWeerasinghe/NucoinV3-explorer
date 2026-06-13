@@ -59,7 +59,7 @@ export function ClusterModal() {
                         &times;
                     </span>
 
-                    <h2 className="e-mb-6 e-mt-6 e-text-center">Choose a Cluster</h2>
+                    <h2 className="e-mb-6 e-mt-6 e-text-center">Choose a Network</h2>
                     <ClusterToggle />
                     <ClusterModalDeveloperSettings />
                 </div>
@@ -283,7 +283,7 @@ function SavedClustersSection({ status, savedClusters }: { status: ClusterStatus
     return (
         <div className="e-w-full" data-testid="saved-clusters-section">
             <hr />
-            <h3 className="e-mb-3 e-text-center">Saved Clusters</h3>
+            <h3 className="e-mb-3 e-text-center">Saved Networks</h3>
             {savedClusters.map(sc => (
                 <SavedClusterItem
                     key={sc.name}

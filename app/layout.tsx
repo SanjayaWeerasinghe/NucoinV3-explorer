@@ -25,9 +25,9 @@ import { PageContainer } from '@/app/shared/ui/page-container/PageContainer';
 import { botIdProtectedRoutes } from '../proxy';
 
 export const metadata: Metadata = {
-    description: 'Inspect transactions, accounts, blocks, and more on the Solana blockchain',
+    description: 'Inspect extrinsics, accounts, blocks, and contracts on the DNC Chain',
     manifest: '/manifest.json',
-    title: 'Explorer | Solana',
+    title: 'DNC Chain Explorer',
 };
 
 export const viewport: Viewport = {

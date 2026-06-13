@@ -1,5 +1,5 @@
 {
-    "name": "explorer",
+    "name": "substrate-explorer",
     "version": "0.1.0",
     "private": true,
     "scripts": {
@@ -32,6 +32,9 @@
         "vitest:test": "vitest --project specs"
     },
     "dependencies": {
+        "@polkadot/api": "^14.4.1",
+        "@polkadot/util": "^13.4.1",
+        "@polkadot/util-crypto": "^13.4.1",
         "@blockworks-foundation/mango-client": "3.6.7",
         "@bonfida/spl-name-service": "0.1.30",
         "@codama/dynamic-client": "0.1.0",
