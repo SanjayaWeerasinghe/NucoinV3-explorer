@@ -1,8 +1,8 @@
 import React from 'react';
 
-import { SolanaClusterStatsProvider } from './solanaClusterStats';
+import { NraChainStatsProvider } from './nraChainStats';
 
 type Props = { children: React.ReactNode };
 export function StatsProvider({ children }: Props) {
-    return <SolanaClusterStatsProvider>{children}</SolanaClusterStatsProvider>;
+    return <NraChainStatsProvider>{children}</NraChainStatsProvider>;
 }

@@ -1,0 +1,371 @@
+'use client';
+
+import { ApiPromise, WsProvider } from '@polkadot/api';
+import { useCluster } from '@providers/cluster';
+import useTabVisibility from '@utils/use-tab-visibility';
+import React from 'react';
+
+import { Logger } from '@/app/shared/lib/logger';
+
+// Polling intervals (ms)
+export const BLOCK_INFO_INTERVAL = 3000;
+export const PERF_HISTORY_LENGTH = 30; // number of recent blocks to keep
+
+export enum ClusterStatsStatus {
+    Loading,
+    Ready,
+    Error,
+}
+
+// Matches the shape consumed by page.tsx / StatsCardBody
+export type EpochInfo = {
+    absoluteSlot: bigint;  // best block number
+    blockHeight: bigint;   // finalized block number
+    epoch: bigint;         // "session" index (block / NRA_BLOCKS_PER_SESSION)
+    slotIndex: bigint;     // position within current session
+    slotsInEpoch: bigint;  // session length in blocks
+};
+
+export type DashboardInfo = {
+    status: ClusterStatsStatus;
+    avgSlotTime_1h: number;   // avg block time (ms) — 6000 for Aura
+    avgSlotTime_1min: number; // recent block time (ms)
+    epochInfo: EpochInfo;
+    blockTime?: number;       // latest block timestamp (ms)
+    chainName?: string;
+    specVersion?: number;
+    finalizedBlock?: bigint;
+};
+
+export type PerformanceInfo = {
+    status: ClusterStatsStatus;
+    avgTps: number | null;    // extrinsics per second
+    historyMaxTps: number;
+    perfHistory: {
+        short: (number | null)[];
+        medium: (number | null)[];
+        long: (number | null)[];
+    };
+    transactionCount: bigint; // cumulative extrinsic count
+};
+
+// ─── Action types ─────────────────────────────────────────────────────────────
+
+export enum DashboardInfoActionType {
+    SetBlockInfo,
+    SetError,
+    Reset,
+}
+
+export enum PerformanceInfoActionType {
+    SetBlockSamples,
+    SetError,
+    Reset,
+}
+
+type BlockSample = { blockTime: number; extrinsicCount: number };
+
+type DashboardAction =
+    | { type: DashboardInfoActionType.SetBlockInfo; data: { epochInfo: EpochInfo; blockTime: number; chainName: string; specVersion: number; finalizedBlock: bigint } }
+    | { type: DashboardInfoActionType.SetError; data: string }
+    | { type: DashboardInfoActionType.Reset; data: DashboardInfo };
+
+type PerformanceAction =
+    | { type: PerformanceInfoActionType.SetBlockSamples; data: BlockSample[] }
+    | { type: PerformanceInfoActionType.SetError; data: string }
+    | { type: PerformanceInfoActionType.Reset; data: PerformanceInfo };
+
+// ─── Reducers ─────────────────────────────────────────────────────────────────
+
+const NRA_BLOCKS_PER_SESSION = 600n;
+const NRA_AURA_BLOCK_TIME_MS = 6000;
+
+export function dashboardInfoReducer(state: DashboardInfo, action: DashboardAction): DashboardInfo {
+    switch (action.type) {
+        case DashboardInfoActionType.SetBlockInfo:
+            return {
+                ...state,
+                blockTime: action.data.blockTime,
+                chainName: action.data.chainName,
+                epochInfo: action.data.epochInfo,
+                finalizedBlock: action.data.finalizedBlock,
+                specVersion: action.data.specVersion,
+                status: ClusterStatsStatus.Ready,
+            };
+        case DashboardInfoActionType.SetError:
+            return { ...state, status: ClusterStatsStatus.Error };
+        case DashboardInfoActionType.Reset:
+            return action.data;
+        default:
+            return state;
+    }
+}
+
+export function performanceInfoReducer(state: PerformanceInfo, action: PerformanceAction): PerformanceInfo {
+    switch (action.type) {
+        case PerformanceInfoActionType.SetBlockSamples: {
+            const samples = action.data;
+            if (samples.length < 2) return state;
+
+            // Extrinsics per second from consecutive block timestamps
+            const epsSeries: number[] = [];
+            let totalExtrinsics = BigInt(0);
+            for (let i = 1; i < samples.length; i++) {
+                const dt = samples[i - 1].blockTime - samples[i].blockTime;
+                const extrinsics = samples[i - 1].extrinsicCount;
+                totalExtrinsics += BigInt(extrinsics);
+                if (dt > 0) epsSeries.push(extrinsics / (dt / 1000));
+            }
+
+            const short = epsSeries.slice(0, 30).reverse();
+            const medium = downsample(short, 4);
+            const long = downsample(medium, 3);
+
+            const perfHistory = {
+                long: round(long.slice(0, 30)),
+                medium: round(medium.slice(0, 30)),
+                short: round(short.slice(0, 30)),
+            };
+
+            const avgTps = short[short.length - 1] ?? null;
+            const historyMaxTps = Math.max(...short, ...medium, ...long, 0);
+
+            return {
+                ...state,
+                avgTps,
+                historyMaxTps,
+                perfHistory,
+                status: ClusterStatsStatus.Ready,
+                transactionCount: state.transactionCount + totalExtrinsics,
+            };
+        }
+        case PerformanceInfoActionType.SetError:
+            return { ...state, status: ClusterStatsStatus.Error };
+        case PerformanceInfoActionType.Reset:
+            return action.data;
+        default:
+            return state;
+    }
+}
+
+function downsample(series: number[], factor: number): number[] {
+    return series.reduce((result: number[], num: number, i: number) => {
+        const idx = Math.floor(i / factor);
+        if (result.length < idx + 1) result.push(0);
+        const mean = result[idx];
+        result[idx] = mean + (num - mean) / ((i % factor) + 1);
+        return result;
+    }, []);
+}
+
+function round(series: number[]): number[] {
+    return series.map(n => Math.round(n));
+}
+
+// ─── Contexts ─────────────────────────────────────────────────────────────────
+
+type SetActive = React.Dispatch<React.SetStateAction<boolean>>;
+type StatsProviderState = { setActive: SetActive; setTimedOut: () => void; retry: () => void; active: boolean };
+
+export const StatsProviderContext = React.createContext<StatsProviderState | undefined>(undefined);
+export const DashboardContext = React.createContext<{ info: DashboardInfo } | undefined>(undefined);
+export const PerformanceContext = React.createContext<{ info: PerformanceInfo } | undefined>(undefined);
+
+// ─── Initial state ────────────────────────────────────────────────────────────
+
+const initialDashboard: DashboardInfo = {
+    avgSlotTime_1h: NRA_AURA_BLOCK_TIME_MS,
+    avgSlotTime_1min: NRA_AURA_BLOCK_TIME_MS,
+    epochInfo: {
+        absoluteSlot: 0n,
+        blockHeight: 0n,
+        epoch: 0n,
+        slotIndex: 0n,
+        slotsInEpoch: NRA_BLOCKS_PER_SESSION,
+    },
+    status: ClusterStatsStatus.Loading,
+};
+
+const initialPerformance: PerformanceInfo = {
+    avgTps: null,
+    historyMaxTps: 0,
+    perfHistory: { long: [], medium: [], short: [] },
+    status: ClusterStatsStatus.Loading,
+    transactionCount: 0n,
+};
+
+// ─── Provider ─────────────────────────────────────────────────────────────────
+
+export function NraChainStatsProvider({ children }: { children: React.ReactNode }) {
+    const { url } = useCluster();
+    const [active, setActive] = React.useState(false);
+    const [dashboard, dispatchDashboard] = React.useReducer(dashboardInfoReducer, initialDashboard);
+    const [performance, dispatchPerformance] = React.useReducer(performanceInfoReducer, initialPerformance);
+    const { visible: isTabVisible } = useTabVisibility();
+    const blockSamplesRef = React.useRef<BlockSample[]>([]);
+
+    React.useEffect(() => {
+        if (!active || !isTabVisible || !url) return;
+
+        let api: ApiPromise | undefined;
+        let unsubHeads: (() => void) | undefined;
+        let unsubFinalized: (() => void) | undefined;
+        let stale = false;
+
+        (async () => {
+            try {
+                const provider = new WsProvider(url);
+                api = await ApiPromise.create({ provider });
+
+                const chainName = (await api.rpc.system.chain()).toString();
+                const runtimeVersion = await api.rpc.state.getRuntimeVersion();
+                const specVersion = runtimeVersion.specVersion.toNumber();
+
+                // Subscribe to best blocks
+                unsubHeads = (await api.rpc.chain.subscribeNewHeads(async (header) => {
+                    if (stale) return;
+                    try {
+                        const blockNumber = BigInt(header.number.toNumber());
+                        const blockHash = header.hash;
+
+                        // Get timestamp from pallet_timestamp
+                        const timestampCodec = await api!.query.timestamp.now.at(blockHash);
+                        const blockTime = Number(timestampCodec.toString());
+
+                        // Count extrinsics
+                        const signedBlock = await api!.rpc.chain.getBlock(blockHash);
+                        const extrinsicCount = signedBlock.block.extrinsics.length;
+
+                        // Maintain rolling sample window
+                        blockSamplesRef.current = [
+                            { blockTime, extrinsicCount },
+                            ...blockSamplesRef.current,
+                        ].slice(0, PERF_HISTORY_LENGTH + 1);
+
+                        if (stale) return;
+
+                        const session = blockNumber / NRA_BLOCKS_PER_SESSION;
+                        const slotIndex = blockNumber % NRA_BLOCKS_PER_SESSION;
+
+                        // Derive avg block time from recent samples
+                        const samples = blockSamplesRef.current;
+                        let avgBlock1min = NRA_AURA_BLOCK_TIME_MS;
+                        if (samples.length >= 2) {
+                            const dt = samples[0].blockTime - samples[Math.min(5, samples.length - 1)].blockTime;
+                            const count = Math.min(5, samples.length - 1);
+                            if (dt > 0 && count > 0) avgBlock1min = dt / count;
+                        }
+
+                        dispatchDashboard({
+                            data: {
+                                blockTime,
+                                chainName,
+                                epochInfo: {
+                                    absoluteSlot: blockNumber,
+                                    blockHeight: blockNumber,
+                                    epoch: session,
+                                    slotIndex,
+                                    slotsInEpoch: NRA_BLOCKS_PER_SESSION,
+                                },
+                                finalizedBlock: blockNumber, // updated by finalized sub below
+                                specVersion,
+                            },
+                            type: DashboardInfoActionType.SetBlockInfo,
+                        });
+
+                        dispatchPerformance({
+                            data: blockSamplesRef.current,
+                            type: PerformanceInfoActionType.SetBlockSamples,
+                        });
+                    } catch (err) {
+                        if (!stale) Logger.error(err, { url });
+                    }
+                })) as unknown as () => void;
+
+                // Subscribe to finalized heads for finalized block tracking
+                unsubFinalized = (await api.rpc.chain.subscribeFinalizedHeads((header) => {
+                    if (stale) return;
+                    const finalizedBlock = BigInt(header.number.toNumber());
+                    // Patch into dashboard via a lightweight update
+                    dispatchDashboard({
+                        data: {
+                            blockTime: Date.now(),
+                            chainName,
+                            epochInfo: {
+                                absoluteSlot: finalizedBlock,
+                                blockHeight: finalizedBlock,
+                                epoch: finalizedBlock / NRA_BLOCKS_PER_SESSION,
+                                slotIndex: finalizedBlock % NRA_BLOCKS_PER_SESSION,
+                                slotsInEpoch: NRA_BLOCKS_PER_SESSION,
+                            },
+                            finalizedBlock,
+                            specVersion,
+                        },
+                        type: DashboardInfoActionType.SetBlockInfo,
+                    });
+                })) as unknown as () => void;
+            } catch (err) {
+                if (!stale) {
+                    Logger.error(err, { url });
+                    dispatchDashboard({ data: String(err), type: DashboardInfoActionType.SetError });
+                    dispatchPerformance({ data: String(err), type: PerformanceInfoActionType.SetError });
+                }
+            }
+        })();
+
+        return () => {
+            stale = true;
+            unsubHeads?.();
+            unsubFinalized?.();
+            api?.disconnect();
+        };
+    }, [active, isTabVisible, url]);
+
+    // Reset on cluster change
+    React.useEffect(() => {
+        blockSamplesRef.current = [];
+        dispatchDashboard({ data: initialDashboard, type: DashboardInfoActionType.Reset });
+        dispatchPerformance({ data: initialPerformance, type: PerformanceInfoActionType.Reset });
+    }, [url]);
+
+    const setTimedOut = React.useCallback(() => {
+        dispatchDashboard({ data: 'Stats timed out', type: DashboardInfoActionType.SetError });
+        dispatchPerformance({ data: 'Stats timed out', type: PerformanceInfoActionType.SetError });
+        setActive(false);
+    }, []);
+
+    const retry = React.useCallback(() => {
+        blockSamplesRef.current = [];
+        dispatchDashboard({ data: initialDashboard, type: DashboardInfoActionType.Reset });
+        dispatchPerformance({ data: initialPerformance, type: PerformanceInfoActionType.Reset });
+        setActive(true);
+    }, []);
+
+    return (
+        <StatsProviderContext.Provider value={{ active, retry, setActive, setTimedOut }}>
+            <DashboardContext.Provider value={{ info: dashboard }}>
+                <PerformanceContext.Provider value={{ info: performance }}>{children}</PerformanceContext.Provider>
+            </DashboardContext.Provider>
+        </StatsProviderContext.Provider>
+    );
+}
+
+// ─── Hooks ────────────────────────────────────────────────────────────────────
+
+export function useStatsProvider() {
+    const ctx = React.useContext(StatsProviderContext);
+    if (!ctx) throw new Error('useStatsProvider must be used within a StatsProvider');
+    return ctx;
+}
+
+export function useDashboardInfo() {
+    const ctx = React.useContext(DashboardContext);
+    if (!ctx) throw new Error('useDashboardInfo must be used within a StatsProvider');
+    return ctx.info;
+}
+
+export function usePerformanceInfo() {
+    const ctx = React.useContext(PerformanceContext);
+    if (!ctx) throw new Error('usePerformanceInfo must be used within a StatsProvider');
+    return ctx.info;
+}

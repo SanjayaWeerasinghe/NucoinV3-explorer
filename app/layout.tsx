@@ -25,9 +25,9 @@ import { PageContainer } from '@/app/shared/ui/page-container/PageContainer';
 import { botIdProtectedRoutes } from '../proxy';
 
 export const metadata: Metadata = {
-    description: 'Inspect extrinsics, accounts, blocks, and contracts on the DNC Chain',
+    description: 'Inspect extrinsics, accounts, blocks, and contracts on the NRA Freedom Blockchain',
     manifest: '/manifest.json',
-    title: 'DNC Chain Explorer',
+    title: 'NRA Freedom Blockchain Explorer',
 };
 
 export const viewport: Viewport = {

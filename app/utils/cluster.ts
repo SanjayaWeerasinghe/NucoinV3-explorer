@@ -32,9 +32,9 @@ export function clusterSlug(cluster: Cluster): string {
 export function clusterName(cluster: Cluster): string {
     switch (cluster) {
         case Cluster.Mainnet:
-            return 'DNC Mainnet';
+            return 'NRA Freedom Mainnet';
         case Cluster.Staging:
-            return 'DNC Staging';
+            return 'NRA Freedom Staging';
         case Cluster.Local:
             return 'Local Testnet';
         case Cluster.Dev:
@@ -45,8 +45,8 @@ export function clusterName(cluster: Cluster): string {
 }
 
 // Default RPC endpoints — override via env vars for production deploys
-export const MAINNET_URL = 'wss://rpc.dnc-chain.com';
-export const STAGING_URL = 'wss://rpc-staging.dnc-chain.com';
+export const MAINNET_URL = 'wss://rpc.nra-freedom.network';
+export const STAGING_URL = 'wss://rpc-staging.nra-freedom.network';
 export const LOCAL_URL = 'ws://localhost:9944';
 export const DEV_URL = 'ws://localhost:9944';
 
