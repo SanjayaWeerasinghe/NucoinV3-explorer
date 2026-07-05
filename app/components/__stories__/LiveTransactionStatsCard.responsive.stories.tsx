@@ -2,18 +2,18 @@ import type { Meta, StoryObj } from '@storybook/react';
 import { nextjsParameters, withStats } from '@storybook-config/decorators';
 import { INITIAL_VIEWPORTS, withMockRpc, withViewportFromGlobal } from '@storybook-config/responsive-decorators';
 
-import { LiveTransactionStatsCard } from '../LiveTransactionStatsCard';
+import { LiveExtrinsicsStatsCard } from '../LiveTransactionStatsCard';
 
 // Known: switching between Mobile/Tablet variants has a brief lag from viewport addon iframe resize + remount.
-const meta: Meta<typeof LiveTransactionStatsCard> = {
-    component: LiveTransactionStatsCard,
+const meta: Meta<typeof LiveExtrinsicsStatsCard> = {
+    component: LiveExtrinsicsStatsCard,
     decorators: [withMockRpc, withViewportFromGlobal, withStats],
     parameters: {
         ...nextjsParameters,
         viewport: { options: INITIAL_VIEWPORTS },
     },
     tags: ['autodocs'],
-    title: 'Components/LiveTransactionStatsCard/Responsive',
+    title: 'Components/LiveExtrinsicsStatsCard/Responsive',
 };
 
 export default meta;

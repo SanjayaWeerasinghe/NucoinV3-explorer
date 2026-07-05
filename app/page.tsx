@@ -10,16 +10,20 @@ import { useCluster } from '@providers/cluster';
 import { StatsProvider } from '@providers/stats';
 import {
     ClusterStatsStatus,
+    RecentBlock,
     useDashboardInfo,
     usePerformanceInfo,
     useStatsProvider,
-} from '@providers/stats/nraChainStats';
+} from '@providers/stats/nucChainStats';
 import { ClusterStatus } from '@utils/cluster';
+import { displayTimestamp } from '@utils/date';
 import { slotsToHumanString } from '@utils/index';
 import { percentage } from '@utils/math';
+import { pickClusterParams } from '@utils/url';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import React from 'react';
-import { Activity, Box, Clock, Zap } from 'react-feather';
+import { Activity, Box, Clock, Layers, Zap } from 'react-feather';
 
 import { Card, CardBody, CardHeader, CardTitle } from '@/app/shared/ui/Card';
 import { useClusterPath } from '@utils/url';
@@ -29,7 +33,7 @@ export default function Page() {
         <StatsProvider>
             <div className="container e-mt-4">
                 <HeroStatsRow />
-                <div className="e-flex e-flex-col lg:e-flex-row lg:e-gap-6 e-mt-2">
+                <div className="e-flex e-flex-col lg:e-flex-row lg:e-gap-6">
                     <div className="e-w-full lg:e-w-1/2">
                         <ChainStatsCard />
                     </div>
@@ -37,12 +41,13 @@ export default function Page() {
                         <LiveExtrinsicsStatsCard />
                     </div>
                 </div>
+                <RecentBlocksCard />
             </div>
         </StatsProvider>
     );
 }
 
-// ─── Hero stat mini-cards ─────────────────────────────────────────────────────
+// ─── Hero stat cards ─────────────────────────────────────────────────────────
 
 function HeroStatsRow() {
     const dashboardInfo = useDashboardInfo();
@@ -61,32 +66,60 @@ function HeroStatsRow() {
     const finalizedBlock = isReady ? (dashboardInfo.finalizedBlock ?? dashboardInfo.epochInfo.blockHeight) : null;
     const avgBlockMs = isReady ? Math.round(dashboardInfo.avgSlotTime_1min) : null;
     const eps = isReady && performanceInfo.avgTps != null ? Math.round(performanceInfo.avgTps) : null;
+    const totalSupplyFormatted = isReady && dashboardInfo.totalSupply != null
+        ? formatSupply(dashboardInfo.totalSupply, dashboardInfo.tokenDecimals ?? 12, dashboardInfo.tokenSymbol ?? '')
+        : null;
 
     return (
-        <div className="e-grid e-grid-cols-2 lg:e-grid-cols-4 e-gap-3 e-mb-6">
+        <div className="e-grid e-grid-cols-2 lg:e-grid-cols-3 xl:e-grid-cols-5 e-gap-3 e-mb-6">
             <HeroCard
                 icon={<Box size={16} />}
                 label="Best Block"
-                value={bestBlock !== null ? <BlockLink block={bestBlock} /> : '—'}
+                value={bestBlock !== null ? <BlockLink block={bestBlock} /> : <HeroSpinner />}
                 live
             />
             <HeroCard
                 icon={<Activity size={16} />}
                 label="Finalized Block"
-                value={finalizedBlock !== null ? finalizedBlock.toLocaleString() : '—'}
+                value={finalizedBlock !== null ? finalizedBlock.toLocaleString() : <HeroSpinner />}
             />
             <HeroCard
                 icon={<Clock size={16} />}
                 label="Avg Block Time"
-                value={avgBlockMs !== null ? `${avgBlockMs.toLocaleString()} ms` : '—'}
+                value={avgBlockMs !== null ? `${avgBlockMs.toLocaleString()} ms` : <HeroSpinner />}
             />
             <HeroCard
                 icon={<Zap size={16} />}
                 label="Extrinsics / s"
-                value={eps !== null ? eps.toLocaleString() : '—'}
+                value={eps !== null ? eps.toLocaleString() : <HeroSpinner />}
                 live
             />
+            <HeroCard
+                icon={<Layers size={16} />}
+                label="Total Supply"
+                value={totalSupplyFormatted !== null ? totalSupplyFormatted : <HeroSpinner />}
+            />
         </div>
+    );
+}
+
+function formatSupply(planck: bigint, decimals: number, symbol: string): string {
+    const divisor = 10n ** BigInt(decimals);
+    const whole = planck / divisor;
+    const frac = planck % divisor;
+    // Show up to 2 decimal places
+    const fracStr = frac.toString().padStart(decimals, '0').slice(0, 2);
+    const wholeFormatted = whole.toLocaleString();
+    const base = fracStr === '00' ? wholeFormatted : `${wholeFormatted}.${fracStr}`;
+    return symbol ? `${base} ${symbol}` : base;
+}
+
+function HeroSpinner() {
+    return (
+        <svg className="e-animate-spin e-text-accent-700" width="20" height="20" viewBox="0 0 32 32" fill="none" aria-label="Loading">
+            <circle cx="16" cy="16" r="13" stroke="currentColor" strokeWidth="3" strokeOpacity="0.2" />
+            <path d="M16 3a13 13 0 0 1 13 13" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+        </svg>
     );
 }
 
@@ -129,7 +162,7 @@ function BlockLink({ block }: { block: bigint }) {
     );
 }
 
-// ─── Live Chain Stats table ────────────────────────────────────────────────────
+// ─── Chain Stats table ────────────────────────────────────────────────────────
 
 function ChainStatsCard() {
     const dashboardInfo = useDashboardInfo();
@@ -146,26 +179,19 @@ function ChainStatsCard() {
         return <ErrorCard text="Could not connect to node" retry={retry} />;
     }
 
-    if (
-        dashboardInfo.status !== ClusterStatsStatus.Ready ||
-        performanceInfo.status !== ClusterStatsStatus.Ready
-    ) {
-        const error =
-            dashboardInfo.status === ClusterStatsStatus.Error ||
-            performanceInfo.status === ClusterStatsStatus.Error;
+    if (dashboardInfo.status !== ClusterStatsStatus.Ready) {
+        const error = dashboardInfo.status === ClusterStatsStatus.Error;
         return (
             <Card ui="dashkit" flex="grow" className="e-mb-3 md:e-mb-6">
                 <CardHeader ui="dashkit">
-                    <CardTitle as="h4" ui="dashkit">
-                        Live Chain Stats
-                    </CardTitle>
+                    <CardTitle as="h4" ui="dashkit">Live Chain Stats</CardTitle>
                 </CardHeader>
                 <StatsNotReady error={error} />
             </Card>
         );
     }
 
-    const { avgSlotTime_1min, avgSlotTime_1h, epochInfo, blockTime, chainName, specVersion, finalizedBlock } =
+    const { avgSlotTime_1min, avgSlotTime_1h, epochInfo, blockTime, chainName, specVersion, finalizedBlock, totalSupply, tokenDecimals, tokenSymbol } =
         dashboardInfo;
     const { slotIndex, slotsInEpoch, absoluteSlot, epoch } = epochInfo;
 
@@ -177,9 +203,7 @@ function ChainStatsCard() {
     return (
         <Card ui="dashkit" flex="grow" className="e-mb-3 md:e-mb-6">
             <CardHeader ui="dashkit">
-                <CardTitle as="h4" ui="dashkit">
-                    Live Chain Stats
-                </CardTitle>
+                <CardTitle as="h4" ui="dashkit">Live Chain Stats</CardTitle>
             </CardHeader>
             <TableCardBody layout="expanded" className="[&_td:first-child]:!e-w-2/5 md:[&_td:first-child]:!e-w-auto">
                 {chainName && (
@@ -216,12 +240,20 @@ function ChainStatsCard() {
                         </td>
                     </tr>
                 )}
+                {totalSupply != null && (
+                    <tr>
+                        <td className="e-w-full">Total Supply</td>
+                        <td className="e-text-right e-font-mono">
+                            {formatSupply(totalSupply, tokenDecimals ?? 12, tokenSymbol ?? '')}
+                        </td>
+                    </tr>
+                )}
                 <tr>
                     <td className="e-w-full">Block Time (recent)</td>
                     <td className="e-text-right e-font-mono">{recentBlockMs} ms</td>
                 </tr>
                 <tr>
-                    <td className="e-w-full">Block Time (avg)</td>
+                    <td className="e-w-full">Block Time (target)</td>
                     <td className="e-text-right e-font-mono">{hourlyBlockMs} ms</td>
                 </tr>
                 <tr>
@@ -252,5 +284,88 @@ function SessionProgressBar({ pct }: { pct: number }) {
                 style={{ width: `${Math.min(pct, 100)}%` }}
             />
         </div>
+    );
+}
+
+// ─── Recent Blocks live feed ──────────────────────────────────────────────────
+
+function RecentBlocksCard() {
+    const dashboardInfo = useDashboardInfo();
+    const searchParams = useSearchParams();
+
+    if (dashboardInfo.status !== ClusterStatsStatus.Ready || dashboardInfo.recentBlocks.length === 0) {
+        return null;
+    }
+
+    const { recentBlocks } = dashboardInfo;
+
+    return (
+        <Card ui="dashkit" className="e-mb-6">
+            <CardHeader ui="dashkit">
+                <div className="e-flex e-items-center e-justify-between">
+                    <CardTitle as="h4" ui="dashkit">
+                        <Box size={14} className="e-mr-1.5 e-inline-block e-align-middle" />
+                        Recent Blocks
+                        <span className="e-ml-2 e-inline-block e-h-2 e-w-2 e-rounded-full e-bg-green-500 e-animate-pulse e-align-middle" />
+                    </CardTitle>
+                    <Link
+                        href={pickClusterParams('/block', searchParams ?? undefined)}
+                        className="e-text-xs e-text-accent-700 hover:e-text-accent-500"
+                    >
+                        View all →
+                    </Link>
+                </div>
+            </CardHeader>
+            <div className="e-overflow-x-auto">
+                <table className="e-w-full e-text-sm">
+                    <thead>
+                        <tr className="e-border-0 e-border-b e-border-solid e-border-dk-gray-700-dark e-text-left e-text-dk-gray-700">
+                            <th className="e-px-4 e-py-2 e-font-medium">Block</th>
+                            <th className="e-px-4 e-py-2 e-font-medium e-hidden sm:e-table-cell">Hash</th>
+                            <th className="e-px-4 e-py-2 e-font-medium">Extrinsics</th>
+                            <th className="e-px-4 e-py-2 e-font-medium">Time</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {recentBlocks.map((b, i) => (
+                            <RecentBlockRow key={b.hash} block={b} isLatest={i === 0} searchParams={searchParams} />
+                        ))}
+                    </tbody>
+                </table>
+            </div>
+        </Card>
+    );
+}
+
+function RecentBlockRow({
+    block,
+    isLatest,
+    searchParams,
+}: {
+    block: RecentBlock;
+    isLatest: boolean;
+    searchParams: ReturnType<typeof useSearchParams>;
+}) {
+    const blockPath = pickClusterParams(`/block/${block.number}`, searchParams ?? undefined);
+    return (
+        <tr className="e-border-0 e-border-b e-border-solid e-border-dk-gray-700-dark hover:e-bg-dk-gray-800 e-transition-colors">
+            <td className="e-px-4 e-py-3 e-font-mono e-font-bold">
+                <Link href={blockPath} className="e-text-accent-700 hover:e-text-accent-500">
+                    #{block.number.toLocaleString()}
+                </Link>
+                {isLatest && (
+                    <span className="e-ml-2 e-text-[10px] e-rounded e-px-1.5 e-py-0.5 e-bg-green-900 e-text-green-400">
+                        latest
+                    </span>
+                )}
+            </td>
+            <td className="e-px-4 e-py-3 e-font-mono e-text-xs e-text-dk-gray-700 e-hidden sm:e-table-cell">
+                {block.hash.slice(0, 14)}…{block.hash.slice(-8)}
+            </td>
+            <td className="e-px-4 e-py-3 e-font-mono e-text-center">{block.extrinsicCount}</td>
+            <td className="e-px-4 e-py-3 e-text-xs e-text-dk-gray-700">
+                {displayTimestamp(block.timestamp, true)}
+            </td>
+        </tr>
     );
 }

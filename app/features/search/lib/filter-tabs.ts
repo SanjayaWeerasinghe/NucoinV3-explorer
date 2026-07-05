@@ -1,6 +1,6 @@
 import type { SearchOptions } from './types';
 
-export type FilterId = 'all' | 'feature-gates' | 'other' | 'programs' | 'tokens';
+export type FilterId = 'all' | 'blocks' | 'transactions' | 'accounts';
 
 export type FilterTab = {
     groups: SearchGroup[] | null;
@@ -11,40 +11,14 @@ export type FilterTab = {
 export enum SearchGroup {
     Accounts = 'Accounts',
     Blocks = 'Blocks',
-    DomainOwners = 'Domain Owners',
-    Epochs = 'Epochs',
-    FeatureGates = 'Feature Gates',
-    NameServiceAccounts = 'Name Service Accounts',
-    ProgramLoaders = 'Program Loaders',
-    Programs = 'Programs',
-    VerifiedPrograms = 'Source Verified Programs',
-    Sysvars = 'Sysvars',
-    Tokens = 'Tokens',
     Transactions = 'Transactions',
 }
 
 export const FILTER_TABS: FilterTab[] = [
     { groups: null, id: 'all', label: 'All' },
-    { groups: [SearchGroup.Tokens], id: 'tokens', label: 'Tokens' },
-    {
-        groups: [SearchGroup.Programs, SearchGroup.VerifiedPrograms, SearchGroup.ProgramLoaders],
-        id: 'programs',
-        label: 'Programs',
-    },
-    { groups: [SearchGroup.FeatureGates], id: 'feature-gates', label: 'Feature Gates' },
-    {
-        groups: [
-            SearchGroup.Accounts,
-            SearchGroup.Blocks,
-            SearchGroup.DomainOwners,
-            SearchGroup.Epochs,
-            SearchGroup.NameServiceAccounts,
-            SearchGroup.Sysvars,
-            SearchGroup.Transactions,
-        ],
-        id: 'other',
-        label: 'Other',
-    },
+    { groups: [SearchGroup.Blocks], id: 'blocks', label: 'Blocks' },
+    { groups: [SearchGroup.Transactions], id: 'transactions', label: 'Extrinsics' },
+    { groups: [SearchGroup.Accounts], id: 'accounts', label: 'Accounts' },
 ];
 
 export type ComputedFilterArgs = {
@@ -82,19 +56,11 @@ export function computeFilterArgs(results: SearchOptions[], activeFilter: Filter
         return { activeFilter: effectiveActive, counts, filteredResults: filtered, visibleTabs };
     }
 
-    const reordered = [...filtered];
-
-    // Tokens first
-    const tokensIdx = reordered.findIndex(g => g.label === SearchGroup.Tokens);
-    if (tokensIdx > 0) reordered.unshift(reordered.splice(tokensIdx, 1)[0]);
-
-    // Domain Owners above Tokens (provider only fires for .sol queries)
-    const domainsIdx = reordered.findIndex(g => g.label === SearchGroup.DomainOwners);
-    if (domainsIdx > 0) reordered.unshift(reordered.splice(domainsIdx, 1)[0]);
-
-    // Feature Gates last
-    const fgIndex = reordered.findIndex(g => g.label === SearchGroup.FeatureGates);
-    if (fgIndex !== -1 && fgIndex < reordered.length - 1) reordered.push(reordered.splice(fgIndex, 1)[0]);
+    // Order: Blocks → Extrinsics → Accounts
+    const order = [SearchGroup.Blocks, SearchGroup.Transactions, SearchGroup.Accounts];
+    const reordered = [...filtered].sort(
+        (a, b) => order.indexOf(a.label as SearchGroup) - order.indexOf(b.label as SearchGroup),
+    );
 
     return { activeFilter: effectiveActive, counts, filteredResults: reordered, visibleTabs };
 }

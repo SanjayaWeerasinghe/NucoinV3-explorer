@@ -98,7 +98,11 @@ function ExtrinsicRow({
     blockNumber: number;
     searchParams: ReturnType<typeof useSearchParams>;
 }) {
-    const txPath = pickClusterParams(`/tx/${ext.hash}`, searchParams ?? undefined);
+    const txPath = pickClusterParams(
+        `/tx/${ext.hash}`,
+        searchParams ?? undefined,
+        new URLSearchParams({ block: String(blockNumber) }),
+    );
 
     // Highlight NRA-specific custom pallets
     const isDnc = ext.section === 'digitalNotarizedContract' || ext.section === 'digital_notarized_contract';
@@ -117,7 +121,7 @@ function ExtrinsicRow({
                 <span className="e-mx-1 e-text-dk-gray-700">·</span>
                 <span className="e-font-mono e-text-xs e-text-dk-white">{ext.method}</span>
                 {!ext.isSigned && (
-                    <Badge variant="outline" className="e-ml-2 e-text-xs e-opacity-60">
+                    <Badge variant="secondary" className="e-ml-2 e-text-xs e-opacity-60">
                         inherent
                     </Badge>
                 )}

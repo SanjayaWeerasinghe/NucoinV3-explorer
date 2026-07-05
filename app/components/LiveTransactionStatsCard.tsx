@@ -2,8 +2,8 @@
 
 import { TableCardBody } from '@components/common/TableCardBody';
 import { StatsNotReady } from '@components/StatsNotReady';
-import { ClusterStatsStatus, usePerformanceInfo } from '@providers/stats/nraChainStats';
-import { PerformanceInfo } from '@providers/stats/nraChainStats';
+import { ClusterStatsStatus, usePerformanceInfo } from '@providers/stats/nucChainStats';
+import { PerformanceInfo } from '@providers/stats/nucChainStats';
 import { BarElement, CategoryScale, Chart, ChartData, ChartOptions, LinearScale, Tooltip } from 'chart.js';
 import React from 'react';
 import { Bar } from 'react-chartjs-2';
@@ -176,7 +176,7 @@ function EpsBarChart({
                 </div>
 
                 <p className="e-mt-3 e-mb-0 e-text-center e-text-xs e-text-dk-gray-700">
-                    Extrinsics per second on the NRA Freedom Blockchain — updated every block (~6s)
+                    Extrinsics per second on the NUCoin — updated every block (~6s)
                 </p>
             </CardBody>
         </div>

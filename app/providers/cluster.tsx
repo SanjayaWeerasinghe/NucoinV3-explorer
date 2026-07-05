@@ -25,7 +25,7 @@ export interface ClusterInfo {
     epochSchedule: EpochSchedule;
     epochInfo: EpochInfo;
     genesisHash: string;
-    // NRA Freedom Blockchain metadata
+    // NUCoin metadata
     chainName: string;
     specVersion: number;
 }
@@ -42,10 +42,10 @@ interface State {
 
 const DEFAULT_CUSTOM_URL = 'ws://localhost:9944';
 
-// Aura block time in ms for the NRA Freedom Blockchain (6 seconds = standard Substrate default)
-const NRA_SLOT_DURATION_MS = 6000n;
+// Aura block time in ms for the NUCoin (6 seconds = standard Substrate default)
+const NUC_SLOT_DURATION_MS = 6000n;
 // Display period: group blocks into logical "sessions" of this size for UI purposes
-const NRA_BLOCKS_PER_SESSION = 600n;
+const NUC_BLOCKS_PER_SESSION = 600n;
 
 function clusterReducer(state: State, action: Action): State {
     switch (action.status) {
@@ -136,9 +136,9 @@ async function updateCluster(dispatch: Dispatch, cluster: Cluster, customUrl: st
         const chainName = (await api.rpc.system.chain()).toString();
         const specVersion = runtimeVersion.specVersion.toNumber();
 
-        // Aura-based NRA Freedom Blockchain — derive slot from block number and slot duration
+        // Aura-based NUCoin — derive slot from block number and slot duration
         // Aura slot duration is in ms; each block = one slot
-        let slotDuration = NRA_SLOT_DURATION_MS;
+        let slotDuration = NUC_SLOT_DURATION_MS;
         try {
             const durOpt = api.consts.aura?.slotDuration;
             if (durOpt) slotDuration = BigInt(durOpt.toString());
@@ -146,9 +146,9 @@ async function updateCluster(dispatch: Dispatch, cluster: Cluster, customUrl: st
             // Use default
         }
 
-        // For display purposes, map blocks to "sessions" (no staking/BABE on NRA Freedom Blockchain)
-        const currentSession = blockHeight / NRA_BLOCKS_PER_SESSION;
-        const slotIndexInSession = blockHeight % NRA_BLOCKS_PER_SESSION;
+        // For display purposes, map blocks to "sessions" (no staking/BABE on NUCoin)
+        const currentSession = blockHeight / NUC_BLOCKS_PER_SESSION;
+        const slotIndexInSession = blockHeight % NUC_BLOCKS_PER_SESSION;
 
         dispatch({
             cluster,
@@ -159,12 +159,12 @@ async function updateCluster(dispatch: Dispatch, cluster: Cluster, customUrl: st
                     blockHeight,
                     epoch: currentSession,
                     slotIndex: slotIndexInSession,
-                    slotsInEpoch: NRA_BLOCKS_PER_SESSION,
+                    slotsInEpoch: NUC_BLOCKS_PER_SESSION,
                 },
                 epochSchedule: {
                     firstNormalEpoch: 0n,
                     firstNormalSlot: 0n,
-                    slotsPerEpoch: NRA_BLOCKS_PER_SESSION,
+                    slotsPerEpoch: NUC_BLOCKS_PER_SESSION,
                 },
                 firstAvailableBlock: 1n,
                 genesisHash,

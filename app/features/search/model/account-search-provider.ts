@@ -1,48 +1,36 @@
-import { PUBLIC_KEY_LENGTH } from '@solana/web3.js';
-import bs58 from 'bs58';
-
 import { SearchGroup } from '../lib/filter-tabs';
 import type { SearchOptions, SearchProvider } from '../lib/types';
 
-/**
- * Fallback search provider that matches valid Solana account addresses.
- *
- * When a user types a base-58 string into the search bar that decodes to
- * exactly 32 bytes (the length of a Solana public key), this provider offers
- * a link to the account's detail page (`/address/<pubkey>`). It acts as a
- * fallback so that any valid public key can be looked up even if no
- * higher-priority provider (e.g. token, program, sysvar) claims it first.
- *
- * @example
- * // Try pasting the SOL token mint into the search bar:
- * // So11111111111111111111111111111111111111112
- */
+// SS58 addresses: base58 alphabet, 47–50 chars (covers all Substrate network prefixes)
+const SS58_RE = /^[1-9A-HJ-NP-Za-km-z]{47,50}$/;
+// Raw 32-byte public key as hex
+const HEX_PUBKEY_RE = /^0x[0-9a-fA-F]{64}$/;
+
 export const accountSearchProvider: SearchProvider = {
     kind: 'fallback',
     name: 'account',
     priority: 30,
     search(query: string): SearchOptions[] {
-        let decoded;
-        try {
-            decoded = bs58.decode(query);
-        } catch {
-            return [];
+        const trimmed = query.trim();
+
+        if (SS58_RE.test(trimmed) || HEX_PUBKEY_RE.test(trimmed)) {
+            return [
+                {
+                    label: SearchGroup.Accounts,
+                    options: [
+                        {
+                            label: trimmed.startsWith('0x')
+                                ? `Account ${trimmed.slice(0, 10)}…${trimmed.slice(-6)}`
+                                : trimmed,
+                            pathname: `/address/${trimmed}`,
+                            type: 'address',
+                            value: [trimmed],
+                        },
+                    ],
+                },
+            ];
         }
 
-        if (decoded.length !== PUBLIC_KEY_LENGTH) return [];
-
-        return [
-            {
-                label: SearchGroup.Accounts,
-                options: [
-                    {
-                        label: query,
-                        pathname: `/address/${query}`,
-                        type: 'address',
-                        value: [query],
-                    },
-                ],
-            },
-        ];
+        return [];
     },
 };

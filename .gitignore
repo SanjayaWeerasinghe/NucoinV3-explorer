@@ -55,3 +55,15 @@ next-env.d.ts
 /playwright/.cache/
 
 certificates
+
+# Explorer cache
+/cache/
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*~
+
+# OS
+Thumbs.db

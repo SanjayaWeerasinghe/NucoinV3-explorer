@@ -1,183 +1,373 @@
 'use client';
 
-import '@features/transaction/ui/transaction-page.css';
-
 import { ErrorCard } from '@components/common/ErrorCard';
 import { LoadingCard } from '@components/common/LoadingCard';
-import { SignatureContext } from '@components/instruction/SignatureContext';
-import { CUProfilingSection } from '@features/cu-profiling';
-import { Receipt } from '@features/receipt';
-import { isReceiptEnabled } from '@features/receipt';
-import { AutoRefresh } from '@features/transaction';
-import { FetchStatus } from '@providers/cache';
+import { TableCardBody } from '@components/common/TableCardBody';
+import { useApi } from '@providers/api';
 import { useCluster } from '@providers/cluster';
-import { useTransactionDetails, useTransactionStatus } from '@providers/transactions';
-import { useFetchTransactionDetails } from '@providers/transactions/parsed';
-import { TransactionSignature } from '@solana/web3.js';
 import { ClusterStatus } from '@utils/cluster';
 import { SignatureProps } from '@utils/index';
-import useTabVisibility from '@utils/use-tab-visibility';
-import bs58 from 'bs58';
+import { pickClusterParams } from '@utils/url';
+import { ApiPromise } from '@polkadot/api';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 
-import { AccountsCard } from '@/app/features/transaction/ui/AccountsCard';
-import { InstructionsSection } from '@/app/features/transaction/ui/InstructionsSection';
-import { ProgramLogSection } from '@/app/features/transaction/ui/ProgramLogSection';
-import { SummaryCard } from '@/app/features/transaction/ui/SummaryCard';
-import { generateTokenBalanceRows, TokenBalancesCard } from '@/app/features/transaction/ui/TokenBalancesCard';
-import { useBreakpoint } from '@/app/shared/lib/use-breakpoint';
-import { BaseNavigationTabs } from '@/app/shared/ui/navigation-tabs/ui/BaseNavigationTabs';
+import { Badge } from '@/app/components/shared/ui/badge';
+import { Card, CardBody, CardHeader, CardTitle } from '@/app/shared/ui/Card';
+import { PageContainer } from '@/app/shared/ui/page-container/PageContainer';
+import { BaseTable } from '@/app/shared/ui/Table';
 
-const ALL_TRANSACTION_TABS = [
-    { path: 'summary', title: 'Summary' },
-    { path: 'accounts', title: 'Accounts' },
-    { path: 'tokens', title: 'Tokens' },
-    { path: 'programs', title: 'Programs' },
-    { path: 'logs', title: 'Logs' },
-];
+// ─── Types ────────────────────────────────────────────────────────────────────
 
-const ZERO_CONFIRMATION_BAILOUT = 5;
+type FoundExtrinsic = {
+    blockNumber: number;
+    blockHash: string;
+    index: number;
+    section: string;
+    method: string;
+    signer: string | null;
+    hash: string;
+    nonce: number | null;
+    tip: bigint | null;
+    isSigned: boolean;
+    args: Record<string, unknown>;
+};
 
-type Props = Readonly<{
-    params: SignatureProps;
-}>;
+type SearchPhase =
+    | { status: 'idle' }
+    | { status: 'connecting' }
+    | { status: 'searching'; scanBlock: number; bestBlock: number }
+    | { status: 'found'; ext: FoundExtrinsic }
+    | { status: 'not_found' }
+    | { status: 'error'; message: string };
 
-export function TransactionDetailsPageClient({ params: { signature: raw } }: Props) {
-    let signature: TransactionSignature | undefined;
-    const searchParams = useSearchParams();
+// ─── Scan helpers ─────────────────────────────────────────────────────────────
 
+const MAX_SCAN = 200;
+const BATCH = 20;
+
+async function checkBlock(api: ApiPromise, hash: string, blockNumber: number): Promise<FoundExtrinsic | null> {
     try {
-        const decoded = bs58.decode(raw);
-        if (decoded.length === 64) {
-            signature = raw;
+        const blockHash = await api.rpc.chain.getBlockHash(blockNumber);
+        if (blockHash.isEmpty) return null;
+        const {
+            block: { extrinsics },
+        } = await api.rpc.chain.getBlock(blockHash);
+        for (let i = 0; i < extrinsics.length; i++) {
+            const ext = extrinsics[i];
+            if (ext.hash.toHex() !== hash) continue;
+            const { method, isSigned } = ext;
+            const argNames: string[] = (method.meta as any)?.args?.map((a: any) => a.name.toString()) ?? [];
+            const args = method.args.reduce<Record<string, unknown>>((acc, arg, j) => {
+                acc[argNames[j] ?? `arg${j}`] = arg.toHuman();
+                return acc;
+            }, {});
+            return {
+                args,
+                blockHash: blockHash.toHex(),
+                blockNumber,
+                hash,
+                index: i,
+                isSigned,
+                method: method.method,
+                nonce: isSigned ? ext.nonce.toNumber() : null,
+                section: method.section,
+                signer: isSigned ? ext.signer.toString() : null,
+                tip: isSigned ? BigInt(ext.tip.toString()) : null,
+            };
         }
-    } catch (_err) {
-        /* empty */
+    } catch {
+        /* block unavailable or RPC error — skip */
     }
+    return null;
+}
 
-    const status = useTransactionStatus(signature);
-    const clusterStatus = useCluster().status;
-    const [zeroConfirmationRetries, setZeroConfirmationRetries] = useState(0);
-    const { visible: isTabVisible } = useTabVisibility();
+// ─── Component ────────────────────────────────────────────────────────────────
 
-    let autoRefresh = AutoRefresh.Inactive;
-    if (!isTabVisible) {
-        autoRefresh = AutoRefresh.Inactive;
-    } else if (zeroConfirmationRetries >= ZERO_CONFIRMATION_BAILOUT) {
-        autoRefresh = AutoRefresh.BailedOut;
-    } else if (status?.data?.info && status.data.info.confirmations !== 'max') {
-        autoRefresh = AutoRefresh.Active;
-    }
+type Props = Readonly<{ params: SignatureProps }>;
+
+export function ExtrinsicDetailsPageClient({ params: { signature: hash } }: Props) {
+    const { status: clusterStatus } = useCluster();
+    const { api } = useApi();
+    const searchParams = useSearchParams();
+    const blockHintRaw = searchParams?.get('block');
+    const blockHint =
+        blockHintRaw !== null && blockHintRaw !== undefined ? Number(blockHintRaw) : undefined;
+
+    const [phase, setPhase] = useState<SearchPhase>({ status: 'idle' });
+
+    const search = useCallback(async (sharedApi: ApiPromise) => {
+        if (!hash.startsWith('0x') || hash.length < 10) {
+            setPhase({ status: 'error', message: `"${hash}" is not a valid extrinsic hash` });
+            return;
+        }
+
+        setPhase({ status: 'connecting' });
+
+        try {
+            // Check block hint first (set when navigating from block page)
+            if (blockHint !== undefined && !isNaN(blockHint)) {
+                setPhase({ status: 'searching', scanBlock: blockHint, bestBlock: blockHint });
+                const found = await checkBlock(sharedApi, hash, blockHint);
+                if (found) {
+                    setPhase({ status: 'found', ext: found });
+                    return;
+                }
+            }
+
+            // Scan backwards in parallel batches
+            const header = await sharedApi.rpc.chain.getHeader();
+            const bestBlock = header.number.toNumber();
+            const startBlock = Math.max(0, bestBlock - MAX_SCAN);
+
+            for (let bn = bestBlock; bn >= startBlock; bn -= BATCH) {
+                setPhase({ status: 'searching', scanBlock: bn, bestBlock });
+                const batch: number[] = [];
+                for (let j = 0; j < BATCH && bn - j >= startBlock; j++) batch.push(bn - j);
+                const results = await Promise.all(batch.map(n => checkBlock(sharedApi, hash, n)));
+                const found = results.find(r => r !== null) ?? null;
+                if (found) {
+                    setPhase({ status: 'found', ext: found });
+                    return;
+                }
+            }
+
+            setPhase({ status: 'not_found' });
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : 'Failed to search for extrinsic';
+            setPhase({ status: 'error', message: msg });
+        }
+    }, [hash, blockHint]);
 
     useEffect(() => {
-        if (status?.status === FetchStatus.Fetched && status.data?.info && status.data.info.confirmations === 0) {
-            setZeroConfirmationRetries(retries => retries + 1);
-        }
-    }, [status]);
+        if (api) search(api);
+    }, [api, search]);
 
-    useEffect(() => {
-        if (status?.status === FetchStatus.Fetching && autoRefresh === AutoRefresh.BailedOut) {
-            setZeroConfirmationRetries(0);
-        }
-    }, [status, autoRefresh, setZeroConfirmationRetries]);
-
-    if (isReceiptEnabled && searchParams.get('view') === 'receipt' && signature) {
-        return <Receipt signature={signature} autoRefresh={autoRefresh} />;
+    if (clusterStatus === ClusterStatus.Failure) {
+        return (
+            <PageContainer variant="pulled-up">
+                <ErrorCard text="RPC is not responding. Please change your network and try again." />
+            </PageContainer>
+        );
     }
+
+    if (phase.status === 'idle' || phase.status === 'connecting') {
+        return (
+            <PageContainer variant="pulled-up">
+                <LoadingCard message="Connecting to node…" />
+            </PageContainer>
+        );
+    }
+
+    if (phase.status === 'searching') {
+        const scanned = phase.bestBlock - phase.scanBlock;
+        const total = Math.min(MAX_SCAN, phase.bestBlock);
+        const pct = total > 0 ? Math.round((scanned / total) * 100) : 0;
+        return (
+            <PageContainer variant="pulled-up">
+                <LoadingCard
+                    message={`Searching for extrinsic… block #${phase.scanBlock.toLocaleString()} (${pct}%)`}
+                />
+            </PageContainer>
+        );
+    }
+
+    if (phase.status === 'not_found') {
+        return (
+            <PageContainer variant="pulled-up">
+                <ErrorCard
+                    text={`Extrinsic ${hash} was not found in the last ${MAX_SCAN} blocks`}
+                    retry={search}
+                />
+            </PageContainer>
+        );
+    }
+
+    if (phase.status === 'error') {
+        return (
+            <PageContainer variant="pulled-up">
+                <ErrorCard text={phase.message} retry={search} />
+            </PageContainer>
+        );
+    }
+
+    const { ext } = phase;
+    const isDnc =
+        ext.section === 'digitalNotarizedContract' || ext.section === 'digital_notarized_contract';
 
     return (
-        <div className="transaction-page e-mx-auto e-flex e-max-w-5xl e-flex-col e-space-y-9 e-px-4 e-pt-3 lg:e-space-y-12 lg:e-px-6 lg:e-pt-5">
-            <header className="-e-mb-6 e-flex e-flex-col e-gap-1.5 e-pb-3 e-pt-2 lg:e-mb-0">
-                <span className="e-text-xs e-font-normal e-uppercase e-text-muted">Details</span>
-                <h1 className="e-m-0 e-text-2xl e-font-normal e-leading-none e-text-white md:e-text-3xl">
-                    Transaction
-                </h1>
-            </header>
+        <PageContainer variant="pulled-up">
+            <div className="e-mb-8">
+                <div className="e-border-0 e-border-b e-border-solid e-border-dk-gray-700-dark e-py-6">
+                    <h6 className="e-uppercase e-tracking-[0.08em] e-text-dk-gray-700">Details</h6>
+                    <h2 className="e-mb-0 e-break-all e-text-xl e-font-mono">{ext.hash}</h2>
+                </div>
+            </div>
 
-            {signature === undefined ? (
-                <ErrorCard text={`Signature "${raw}" is not valid`} />
-            ) : clusterStatus === ClusterStatus.Failure ? (
-                <ErrorCard text="RPC is not responding. Please change your RPC url and try again." />
-            ) : (
-                <SignatureContext.Provider value={signature}>
-                    <SummaryCard signature={signature} autoRefresh={autoRefresh} />
-                    <Suspense fallback={<LoadingCard message="Loading transaction details" />}>
-                        <DetailsSection signature={signature} />
-                    </Suspense>
-                </SignatureContext.Provider>
-            )}
-        </div>
+            <Card ui="dashkit" className="e-mb-6">
+                <CardHeader ui="dashkit">
+                    <CardTitle as="h3" ui="dashkit">
+                        Overview
+                        {isDnc && (
+                            <Badge className="e-ml-2 e-bg-accent-700 e-text-white e-text-xs">
+                                Digital Notarized Contract
+                            </Badge>
+                        )}
+                    </CardTitle>
+                </CardHeader>
+                <TableCardBody>
+                    <BaseTable.Row>
+                        <BaseTable.Cell className="e-w-full">Extrinsic Hash</BaseTable.Cell>
+                        <BaseTable.Cell className="e-text-right e-font-mono e-break-all e-text-xs">
+                            {ext.hash}
+                        </BaseTable.Cell>
+                    </BaseTable.Row>
+                    <BaseTable.Row>
+                        <BaseTable.Cell className="e-w-full">Block</BaseTable.Cell>
+                        <BaseTable.Cell className="e-text-right e-font-mono">
+                            <Link
+                                href={pickClusterParams(`/block/${ext.blockNumber}`, searchParams ?? undefined)}
+                                className="e-text-accent-700 hover:e-text-accent-500"
+                            >
+                                #{ext.blockNumber.toLocaleString()}
+                            </Link>
+                        </BaseTable.Cell>
+                    </BaseTable.Row>
+                    <BaseTable.Row>
+                        <BaseTable.Cell className="e-w-full">Block Hash</BaseTable.Cell>
+                        <BaseTable.Cell className="e-text-right e-font-mono e-break-all e-text-xs">
+                            {ext.blockHash}
+                        </BaseTable.Cell>
+                    </BaseTable.Row>
+                    <BaseTable.Row>
+                        <BaseTable.Cell className="e-w-full">Extrinsic Index</BaseTable.Cell>
+                        <BaseTable.Cell className="e-text-right e-font-mono">
+                            {ext.blockNumber}-{ext.index}
+                        </BaseTable.Cell>
+                    </BaseTable.Row>
+                    <BaseTable.Row>
+                        <BaseTable.Cell className="e-w-full">Pallet</BaseTable.Cell>
+                        <BaseTable.Cell className="e-text-right">
+                            <span
+                                className={`e-font-mono e-text-xs e-rounded e-px-1.5 e-py-0.5 ${
+                                    isDnc
+                                        ? 'e-bg-accent-700 e-text-dk-white'
+                                        : 'e-bg-dk-gray-800 e-text-dk-white'
+                                }`}
+                            >
+                                {ext.section}
+                            </span>
+                        </BaseTable.Cell>
+                    </BaseTable.Row>
+                    <BaseTable.Row>
+                        <BaseTable.Cell className="e-w-full">Call</BaseTable.Cell>
+                        <BaseTable.Cell className="e-text-right e-font-mono e-text-xs">
+                            {ext.method}
+                        </BaseTable.Cell>
+                    </BaseTable.Row>
+                    <BaseTable.Row>
+                        <BaseTable.Cell className="e-w-full">Signed</BaseTable.Cell>
+                        <BaseTable.Cell className="e-text-right">
+                            {ext.isSigned ? (
+                                <Badge className="e-bg-green-700 e-text-white">Yes</Badge>
+                            ) : (
+                                <Badge variant="secondary" className="e-opacity-60">
+                                    Inherent
+                                </Badge>
+                            )}
+                        </BaseTable.Cell>
+                    </BaseTable.Row>
+                    {ext.signer && (
+                        <BaseTable.Row>
+                            <BaseTable.Cell className="e-w-full">Signer</BaseTable.Cell>
+                            <BaseTable.Cell className="e-text-right e-font-mono e-break-all e-text-xs">
+                                <Link
+                                    href={pickClusterParams(
+                                        `/address/${ext.signer}`,
+                                        searchParams ?? undefined,
+                                    )}
+                                    className="e-text-accent-700 hover:e-text-accent-500"
+                                >
+                                    {ext.signer}
+                                </Link>
+                            </BaseTable.Cell>
+                        </BaseTable.Row>
+                    )}
+                    {ext.nonce !== null && (
+                        <BaseTable.Row>
+                            <BaseTable.Cell className="e-w-full">Nonce</BaseTable.Cell>
+                            <BaseTable.Cell className="e-text-right e-font-mono">{ext.nonce}</BaseTable.Cell>
+                        </BaseTable.Row>
+                    )}
+                    {ext.tip !== null && (
+                        <BaseTable.Row>
+                            <BaseTable.Cell className="e-w-full">Tip</BaseTable.Cell>
+                            <BaseTable.Cell className="e-text-right e-font-mono">
+                                {ext.tip.toLocaleString()}
+                            </BaseTable.Cell>
+                        </BaseTable.Row>
+                    )}
+                </TableCardBody>
+            </Card>
+
+            <ArgsCard args={ext.args} isDnc={isDnc} />
+        </PageContainer>
     );
 }
 
-function DetailsSection({ signature }: SignatureProps) {
-    const details = useTransactionDetails(signature);
-    const fetchDetails = useFetchTransactionDetails();
-    const status = useTransactionStatus(signature);
-    const transactionWithMeta = details?.data?.transactionWithMeta;
-    const transaction = transactionWithMeta?.transaction;
-    const message = transaction?.message;
-    const { status: clusterStatus } = useCluster();
-    const { isXxl } = useBreakpoint();
-    const refreshDetails = () => fetchDetails(signature);
+// ─── Args display ─────────────────────────────────────────────────────────────
 
-    useEffect(() => {
-        if (!details && clusterStatus === ClusterStatus.Connected && status?.status === FetchStatus.Fetched) {
-            fetchDetails(signature);
-        }
-    }, [signature, clusterStatus, status]); // eslint-disable-line react-hooks/exhaustive-deps
-
-    if (!status?.data?.info) {
-        return null;
-    } else if (!details || details.status === FetchStatus.Fetching) {
-        return <LoadingCard />;
-    } else if (details.status === FetchStatus.FetchFailed) {
-        return <ErrorCard retry={refreshDetails} text="Failed to fetch details" />;
-    } else if (!transactionWithMeta || !message) {
-        return <ErrorCard text="Details are not available" />;
-    }
-
-    const meta = transactionWithMeta.meta;
-    const accountKeys = transactionWithMeta.transaction.message.accountKeys;
-    const hasTokens =
-        meta?.preTokenBalances &&
-        meta?.postTokenBalances &&
-        accountKeys &&
-        generateTokenBalanceRows(meta.preTokenBalances, meta.postTokenBalances, accountKeys).length > 0;
-
-    const baseTabs = hasTokens ? ALL_TRANSACTION_TABS : ALL_TRANSACTION_TABS.filter(t => t.path !== 'tokens');
-    const tabs = isXxl
-        ? baseTabs
-              .filter(t => t.path !== 'logs')
-              .map(t => (t.path === 'programs' ? { path: 'programs', title: 'Programs & Logs' } : t))
-        : baseTabs;
-
+function ArgsCard({ args, isDnc }: { args: Record<string, unknown>; isDnc: boolean }) {
+    const hasArgs = Object.keys(args).length > 0;
     return (
-        <>
-            <BaseNavigationTabs
-                scrollSpy
-                tabs={tabs}
-                buildHref={path => `#${path}`}
-                wrapperClassName="e-bg-heavy-metal-900"
-                className="e-gap-5"
-            />
-            <Suspense fallback={<LoadingCard message="Loading accounts" />}>
-                <AccountsCard signature={signature} />
-            </Suspense>
-            <TokenBalancesCard signature={signature} />
-            <div className="e-flex e-flex-col e-space-y-9 e-pb-10 xxl:e-relative xxl:e-left-1/2 xxl:e-w-screen xxl:-e-translate-x-1/2 xxl:e-flex-row xxl:e-items-start xxl:e-gap-6 xxl:e-space-y-0 xxl:e-px-6">
-                <div className="xxl:e-min-w-0 xxl:e-flex-[1_1_0%] xxl:e-overflow-hidden">
-                    <InstructionsSection signature={signature} />
-                </div>
-                <div
-                    className="xxl:e-sticky xxl:e-top-[70px] xxl:e-min-w-0 xxl:e-flex-[1_1_0%] xxl:e-overflow-hidden"
-                    id="logs"
-                >
-                    <ProgramLogSection signature={signature} />
-                    <CUProfilingSection signature={signature} />
-                </div>
-            </div>
-        </>
+        <Card ui="dashkit" className="e-mb-6">
+            <CardHeader ui="dashkit">
+                <CardTitle as="h3" ui="dashkit">
+                    {isDnc ? 'Contract Arguments' : 'Extrinsic Arguments'}
+                </CardTitle>
+            </CardHeader>
+            {!hasArgs ? (
+                <CardBody ui="dashkit" className="e-text-center e-text-dk-gray-700">
+                    No arguments
+                </CardBody>
+            ) : (
+                <TableCardBody>
+                    {Object.entries(args).map(([key, value]) => (
+                        <BaseTable.Row key={key}>
+                            <BaseTable.Cell className="e-w-2/5 e-font-mono e-text-xs e-text-dk-gray-700 e-align-top e-pt-4">
+                                {key}
+                            </BaseTable.Cell>
+                            <BaseTable.Cell className="e-text-right e-font-mono e-text-xs e-break-all">
+                                <ArgValue value={value} />
+                            </BaseTable.Cell>
+                        </BaseTable.Row>
+                    ))}
+                </TableCardBody>
+            )}
+        </Card>
+    );
+}
+
+function ArgValue({ value }: { value: unknown }): React.ReactElement {
+    if (value === null || value === undefined) {
+        return <span className="e-text-dk-gray-700">null</span>;
+    }
+    if (typeof value === 'string') {
+        return <span>{value}</span>;
+    }
+    if (typeof value === 'number') {
+        return <span>{value.toLocaleString()}</span>;
+    }
+    if (typeof value === 'bigint') {
+        return <span>{value.toLocaleString()}</span>;
+    }
+    if (typeof value === 'boolean') {
+        return <span className={value ? 'e-text-green-500' : 'e-text-red-400'}>{String(value)}</span>;
+    }
+    return (
+        <pre className="e-text-left e-whitespace-pre-wrap e-text-xs e-m-0 e-p-2 e-rounded e-bg-dk-gray-800 e-max-w-full e-overflow-auto">
+            {JSON.stringify(value, (_k, v) => (typeof v === 'bigint' ? v.toString() : v), 2)}
+        </pre>
     );
 }

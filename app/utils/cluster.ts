@@ -32,9 +32,9 @@ export function clusterSlug(cluster: Cluster): string {
 export function clusterName(cluster: Cluster): string {
     switch (cluster) {
         case Cluster.Mainnet:
-            return 'NRA Freedom Mainnet';
+            return 'NUCoin Mainnet';
         case Cluster.Staging:
-            return 'NRA Freedom Staging';
+            return 'NUCoin Staging';
         case Cluster.Local:
             return 'Local Testnet';
         case Cluster.Dev:
@@ -45,8 +45,8 @@ export function clusterName(cluster: Cluster): string {
 }
 
 // Default RPC endpoints — override via env vars for production deploys
-export const MAINNET_URL = 'wss://rpc.nra-freedom.network';
-export const STAGING_URL = 'wss://rpc-staging.nra-freedom.network';
+export const MAINNET_URL = 'wss://rpc.nuc-freedom.network';
+export const STAGING_URL = 'wss://rpc-staging.nuc-freedom.network';
 export const LOCAL_URL = 'ws://localhost:9944';
 export const DEV_URL = 'ws://localhost:9944';
 
@@ -84,4 +84,7 @@ export function clusterFromSlug(slug: string): Cluster | null {
     return CLUSTERS.find(c => clusterSlug(c) === slug) ?? null;
 }
 
-export const DEFAULT_CLUSTER = Cluster.Dev;
+// Allow each deployment to set its own default via NEXT_PUBLIC_DEFAULT_CLUSTER env var.
+// Falls back to 'mainnet' so new deployments always start on the mainnet chain.
+const _defaultSlug = process.env.NEXT_PUBLIC_DEFAULT_CLUSTER ?? 'mainnet';
+export const DEFAULT_CLUSTER = clusterFromSlug(_defaultSlug) ?? Cluster.Mainnet;

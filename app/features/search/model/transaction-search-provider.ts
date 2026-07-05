@@ -1,43 +1,26 @@
-import { SIGNATURE_LENGTH_IN_BYTES } from '@solana/web3.js';
-import bs58 from 'bs58';
-
 import { SearchGroup } from '../lib/filter-tabs';
 import type { SearchOptions, SearchProvider } from '../lib/types';
 
-/**
- * Fallback search provider that matches valid Solana transaction signatures.
- *
- * When a user types a base-58 string that decodes to exactly 64 bytes (the
- * length of an Ed25519 signature), this provider offers a link to the
- * transaction detail page (`/tx/<signature>`).
- *
- * @example
- * // Paste a transaction signature into the search bar:
- * // 5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQU
- */
-export const transactionSearchProvider: SearchProvider = {
-    kind: 'fallback',
-    name: 'transaction',
-    priority: 20,
-    search(query: string): SearchOptions[] {
-        let decoded;
-        try {
-            decoded = bs58.decode(query);
-        } catch {
-            return [];
-        }
+// Substrate extrinsic hash: 0x followed by 64 hex chars (32 bytes)
+const HEX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
 
-        if (decoded.length !== SIGNATURE_LENGTH_IN_BYTES) return [];
+export const transactionSearchProvider: SearchProvider = {
+    kind: 'local',
+    name: 'transaction',
+    priority: 19,
+    search(query: string): SearchOptions[] {
+        const trimmed = query.trim();
+        if (!HEX_HASH_RE.test(trimmed)) return [];
 
         return [
             {
                 label: SearchGroup.Transactions,
                 options: [
                     {
-                        label: query,
-                        pathname: `/tx/${query}`,
+                        label: `Extrinsic ${trimmed.slice(0, 10)}…${trimmed.slice(-6)}`,
+                        pathname: `/tx/${trimmed}`,
                         type: 'tx',
-                        value: [query],
+                        value: [trimmed],
                     },
                 ],
             },

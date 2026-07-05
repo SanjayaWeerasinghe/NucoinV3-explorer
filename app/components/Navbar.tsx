@@ -31,7 +31,7 @@ export function Navbar({ children }: INavbarProps) {
             >
                 <Link href={homePath} className="e-flex e-items-center e-gap-2 e-no-underline">
                     <span className="e-text-xl e-font-bold e-tracking-tight e-text-dk-white">
-                        ⬡ NRA Freedom Blockchain
+                        ⬡ NUCoin
                     </span>
                 </Link>
 

@@ -6,6 +6,7 @@ import { ClusterStatusButton } from '@components/ClusterStatusButton';
 import { Footer } from '@components/Footer';
 import { MessageBanner } from '@components/MessageBanner';
 import { Navbar } from '@components/Navbar';
+import { ApiProvider } from '@providers/api';
 import { ClusterProvider } from '@providers/cluster';
 import { ScrollAnchorProvider } from '@providers/scroll-anchor';
 import { Toaster } from '@shared/ui/sonner/toaster';
@@ -25,9 +26,9 @@ import { PageContainer } from '@/app/shared/ui/page-container/PageContainer';
 import { botIdProtectedRoutes } from '../proxy';
 
 export const metadata: Metadata = {
-    description: 'Inspect extrinsics, accounts, blocks, and contracts on the NRA Freedom Blockchain',
+    description: 'Inspect extrinsics, accounts, blocks, and contracts on the NUCoin',
     manifest: '/manifest.json',
-    title: 'NRA Freedom Blockchain Explorer',
+    title: 'NUCoin Explorer',
 };
 
 export const viewport: Viewport = {
@@ -59,6 +60,7 @@ export default function RootLayout({ analytics, children }: { analytics: React.R
                 <Suspense fallback={null}>
                     <ScrollAnchorProvider>
                         <ClusterProvider>
+                            <ApiProvider>
                             <VisibilityProvider>
                                 <TokenInfoBatchProvider>
                                     <ClusterModal />
@@ -81,6 +83,7 @@ export default function RootLayout({ analytics, children }: { analytics: React.R
                                     <Toaster position="bottom-center" toastOptions={{ duration: 5_000 }} />
                                 </TokenInfoBatchProvider>
                             </VisibilityProvider>
+                            </ApiProvider>
                         </ClusterProvider>
                     </ScrollAnchorProvider>
                 </Suspense>

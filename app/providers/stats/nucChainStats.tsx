@@ -1,7 +1,6 @@
 'use client';
 
-import { ApiPromise, WsProvider } from '@polkadot/api';
-import { useCluster } from '@providers/cluster';
+import { useApi } from '@providers/api';
 import useTabVisibility from '@utils/use-tab-visibility';
 import React from 'react';
 
@@ -21,9 +20,16 @@ export enum ClusterStatsStatus {
 export type EpochInfo = {
     absoluteSlot: bigint;  // best block number
     blockHeight: bigint;   // finalized block number
-    epoch: bigint;         // "session" index (block / NRA_BLOCKS_PER_SESSION)
+    epoch: bigint;         // "session" index (block / NUC_BLOCKS_PER_SESSION)
     slotIndex: bigint;     // position within current session
     slotsInEpoch: bigint;  // session length in blocks
+};
+
+export type RecentBlock = {
+    number: bigint;
+    hash: string;
+    timestamp: number;
+    extrinsicCount: number;
 };
 
 export type DashboardInfo = {
@@ -35,6 +41,10 @@ export type DashboardInfo = {
     chainName?: string;
     specVersion?: number;
     finalizedBlock?: bigint;
+    totalSupply?: bigint;     // balances.totalIssuance in planck
+    tokenDecimals?: number;   // from system.properties
+    tokenSymbol?: string;     // from system.properties
+    recentBlocks: RecentBlock[];
 };
 
 export type PerformanceInfo = {
@@ -53,6 +63,7 @@ export type PerformanceInfo = {
 
 export enum DashboardInfoActionType {
     SetBlockInfo,
+    SetFinalizedBlock,
     SetError,
     Reset,
 }
@@ -66,7 +77,8 @@ export enum PerformanceInfoActionType {
 type BlockSample = { blockTime: number; extrinsicCount: number };
 
 type DashboardAction =
-    | { type: DashboardInfoActionType.SetBlockInfo; data: { epochInfo: EpochInfo; blockTime: number; chainName: string; specVersion: number; finalizedBlock: bigint } }
+    | { type: DashboardInfoActionType.SetBlockInfo; data: { epochInfo: EpochInfo; blockTime: number; chainName: string; specVersion: number; finalizedBlock: bigint; recentBlock: RecentBlock; totalSupply: bigint; tokenDecimals: number; tokenSymbol: string } }
+    | { type: DashboardInfoActionType.SetFinalizedBlock; data: bigint }
     | { type: DashboardInfoActionType.SetError; data: string }
     | { type: DashboardInfoActionType.Reset; data: DashboardInfo };
 
@@ -77,8 +89,8 @@ type PerformanceAction =
 
 // ─── Reducers ─────────────────────────────────────────────────────────────────
 
-const NRA_BLOCKS_PER_SESSION = 600n;
-const NRA_AURA_BLOCK_TIME_MS = 6000;
+const NUC_BLOCKS_PER_SESSION = 600n;
+const NUC_AURA_BLOCK_TIME_MS = 6000;
 
 export function dashboardInfoReducer(state: DashboardInfo, action: DashboardAction): DashboardInfo {
     switch (action.type) {
@@ -89,9 +101,15 @@ export function dashboardInfoReducer(state: DashboardInfo, action: DashboardActi
                 chainName: action.data.chainName,
                 epochInfo: action.data.epochInfo,
                 finalizedBlock: action.data.finalizedBlock,
+                recentBlocks: [action.data.recentBlock, ...state.recentBlocks].slice(0, 6),
                 specVersion: action.data.specVersion,
+                tokenDecimals: action.data.tokenDecimals,
+                tokenSymbol: action.data.tokenSymbol,
+                totalSupply: action.data.totalSupply,
                 status: ClusterStatsStatus.Ready,
             };
+        case DashboardInfoActionType.SetFinalizedBlock:
+            return { ...state, finalizedBlock: action.data };
         case DashboardInfoActionType.SetError:
             return { ...state, status: ClusterStatsStatus.Error };
         case DashboardInfoActionType.Reset:
@@ -105,7 +123,11 @@ export function performanceInfoReducer(state: PerformanceInfo, action: Performan
     switch (action.type) {
         case PerformanceInfoActionType.SetBlockSamples: {
             const samples = action.data;
-            if (samples.length < 2) return state;
+            if (samples.length < 1) return state;
+            if (samples.length < 2) {
+                // First block received — enough to mark Ready; EPS computes on the next block
+                return { ...state, status: ClusterStatsStatus.Ready };
+            }
 
             // Extrinsics per second from consecutive block timestamps
             const epsSeries: number[] = [];
@@ -174,15 +196,16 @@ export const PerformanceContext = React.createContext<{ info: PerformanceInfo } 
 // ─── Initial state ────────────────────────────────────────────────────────────
 
 const initialDashboard: DashboardInfo = {
-    avgSlotTime_1h: NRA_AURA_BLOCK_TIME_MS,
-    avgSlotTime_1min: NRA_AURA_BLOCK_TIME_MS,
+    avgSlotTime_1h: NUC_AURA_BLOCK_TIME_MS,
+    avgSlotTime_1min: NUC_AURA_BLOCK_TIME_MS,
     epochInfo: {
         absoluteSlot: 0n,
         blockHeight: 0n,
         epoch: 0n,
         slotIndex: 0n,
-        slotsInEpoch: NRA_BLOCKS_PER_SESSION,
+        slotsInEpoch: NUC_BLOCKS_PER_SESSION,
     },
+    recentBlocks: [],
     status: ClusterStatsStatus.Loading,
 };
 
@@ -196,8 +219,8 @@ const initialPerformance: PerformanceInfo = {
 
 // ─── Provider ─────────────────────────────────────────────────────────────────
 
-export function NraChainStatsProvider({ children }: { children: React.ReactNode }) {
-    const { url } = useCluster();
+export function NucChainStatsProvider({ children }: { children: React.ReactNode }) {
+    const { api } = useApi();
     const [active, setActive] = React.useState(false);
     const [dashboard, dispatchDashboard] = React.useReducer(dashboardInfoReducer, initialDashboard);
     const [performance, dispatchPerformance] = React.useReducer(performanceInfoReducer, initialPerformance);
@@ -205,21 +228,27 @@ export function NraChainStatsProvider({ children }: { children: React.ReactNode 
     const blockSamplesRef = React.useRef<BlockSample[]>([]);
 
     React.useEffect(() => {
-        if (!active || !isTabVisible || !url) return;
+        if (!active || !isTabVisible || !api) return;
 
-        let api: ApiPromise | undefined;
         let unsubHeads: (() => void) | undefined;
         let unsubFinalized: (() => void) | undefined;
         let stale = false;
 
         (async () => {
             try {
-                const provider = new WsProvider(url);
-                api = await ApiPromise.create({ provider });
-
                 const chainName = (await api.rpc.system.chain()).toString();
                 const runtimeVersion = await api.rpc.state.getRuntimeVersion();
                 const specVersion = runtimeVersion.specVersion.toNumber();
+
+                let tokenDecimals = 12;
+                let tokenSymbol = 'UNIT';
+                try {
+                    const props = await api.rpc.system.properties();
+                    const dec = props.tokenDecimals.unwrapOr(null);
+                    const sym = props.tokenSymbol.unwrapOr(null);
+                    if (dec && dec.length > 0) tokenDecimals = dec[0].toNumber();
+                    if (sym && sym.length > 0) tokenSymbol = sym[0].toString();
+                } catch { /* use defaults */ }
 
                 // Subscribe to best blocks
                 unsubHeads = (await api.rpc.chain.subscribeNewHeads(async (header) => {
@@ -228,13 +257,15 @@ export function NraChainStatsProvider({ children }: { children: React.ReactNode 
                         const blockNumber = BigInt(header.number.toNumber());
                         const blockHash = header.hash;
 
-                        // Get timestamp from pallet_timestamp
-                        const timestampCodec = await api!.query.timestamp.now.at(blockHash);
+                        // Get timestamp, extrinsic count, and total supply in parallel
+                        const [timestampCodec, signedBlock, totalIssuanceCodec] = await Promise.all([
+                            api!.query.timestamp.now.at(blockHash),
+                            api!.rpc.chain.getBlock(blockHash),
+                            api!.query.balances.totalIssuance.at(blockHash),
+                        ]);
                         const blockTime = Number(timestampCodec.toString());
-
-                        // Count extrinsics
-                        const signedBlock = await api!.rpc.chain.getBlock(blockHash);
                         const extrinsicCount = signedBlock.block.extrinsics.length;
+                        const totalSupply = BigInt(totalIssuanceCodec.toString());
 
                         // Maintain rolling sample window
                         blockSamplesRef.current = [
@@ -244,12 +275,12 @@ export function NraChainStatsProvider({ children }: { children: React.ReactNode 
 
                         if (stale) return;
 
-                        const session = blockNumber / NRA_BLOCKS_PER_SESSION;
-                        const slotIndex = blockNumber % NRA_BLOCKS_PER_SESSION;
+                        const session = blockNumber / NUC_BLOCKS_PER_SESSION;
+                        const slotIndex = blockNumber % NUC_BLOCKS_PER_SESSION;
 
                         // Derive avg block time from recent samples
                         const samples = blockSamplesRef.current;
-                        let avgBlock1min = NRA_AURA_BLOCK_TIME_MS;
+                        let avgBlock1min = NUC_AURA_BLOCK_TIME_MS;
                         if (samples.length >= 2) {
                             const dt = samples[0].blockTime - samples[Math.min(5, samples.length - 1)].blockTime;
                             const count = Math.min(5, samples.length - 1);
@@ -265,10 +296,19 @@ export function NraChainStatsProvider({ children }: { children: React.ReactNode 
                                     blockHeight: blockNumber,
                                     epoch: session,
                                     slotIndex,
-                                    slotsInEpoch: NRA_BLOCKS_PER_SESSION,
+                                    slotsInEpoch: NUC_BLOCKS_PER_SESSION,
                                 },
-                                finalizedBlock: blockNumber, // updated by finalized sub below
+                                finalizedBlock: blockNumber,
+                                recentBlock: {
+                                    extrinsicCount,
+                                    hash: blockHash.toHex(),
+                                    number: blockNumber,
+                                    timestamp: blockTime,
+                                },
                                 specVersion,
+                                tokenDecimals,
+                                tokenSymbol,
+                                totalSupply,
                             },
                             type: DashboardInfoActionType.SetBlockInfo,
                         });
@@ -278,35 +318,21 @@ export function NraChainStatsProvider({ children }: { children: React.ReactNode 
                             type: PerformanceInfoActionType.SetBlockSamples,
                         });
                     } catch (err) {
-                        if (!stale) Logger.error(err, { url });
+                        if (!stale) Logger.error(err);
                     }
                 })) as unknown as () => void;
 
-                // Subscribe to finalized heads for finalized block tracking
+                // Subscribe to finalized heads — only update finalizedBlock, never overwrite best block
                 unsubFinalized = (await api.rpc.chain.subscribeFinalizedHeads((header) => {
                     if (stale) return;
-                    const finalizedBlock = BigInt(header.number.toNumber());
-                    // Patch into dashboard via a lightweight update
                     dispatchDashboard({
-                        data: {
-                            blockTime: Date.now(),
-                            chainName,
-                            epochInfo: {
-                                absoluteSlot: finalizedBlock,
-                                blockHeight: finalizedBlock,
-                                epoch: finalizedBlock / NRA_BLOCKS_PER_SESSION,
-                                slotIndex: finalizedBlock % NRA_BLOCKS_PER_SESSION,
-                                slotsInEpoch: NRA_BLOCKS_PER_SESSION,
-                            },
-                            finalizedBlock,
-                            specVersion,
-                        },
-                        type: DashboardInfoActionType.SetBlockInfo,
+                        data: BigInt(header.number.toNumber()),
+                        type: DashboardInfoActionType.SetFinalizedBlock,
                     });
                 })) as unknown as () => void;
             } catch (err) {
                 if (!stale) {
-                    Logger.error(err, { url });
+                    Logger.error(err);
                     dispatchDashboard({ data: String(err), type: DashboardInfoActionType.SetError });
                     dispatchPerformance({ data: String(err), type: PerformanceInfoActionType.SetError });
                 }
@@ -317,16 +343,17 @@ export function NraChainStatsProvider({ children }: { children: React.ReactNode 
             stale = true;
             unsubHeads?.();
             unsubFinalized?.();
-            api?.disconnect();
         };
-    }, [active, isTabVisible, url]);
+    }, [active, isTabVisible, api]);
 
-    // Reset on cluster change
+    // Reset when API disconnects (cluster change)
     React.useEffect(() => {
-        blockSamplesRef.current = [];
-        dispatchDashboard({ data: initialDashboard, type: DashboardInfoActionType.Reset });
-        dispatchPerformance({ data: initialPerformance, type: PerformanceInfoActionType.Reset });
-    }, [url]);
+        if (!api) {
+            blockSamplesRef.current = [];
+            dispatchDashboard({ data: initialDashboard, type: DashboardInfoActionType.Reset });
+            dispatchPerformance({ data: initialPerformance, type: PerformanceInfoActionType.Reset });
+        }
+    }, [api]);
 
     const setTimedOut = React.useCallback(() => {
         dispatchDashboard({ data: 'Stats timed out', type: DashboardInfoActionType.SetError });

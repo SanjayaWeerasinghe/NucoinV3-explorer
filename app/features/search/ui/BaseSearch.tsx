@@ -28,6 +28,7 @@ export type BaseSearchProps = {
     onOpenChange: (open: boolean) => void;
     onFilterChange: (filter: FilterId) => void;
     onSelect: (option: SearchItem) => void;
+    onFirstResultSelect?: () => void;
 };
 
 export function BaseSearch({
@@ -42,6 +43,7 @@ export function BaseSearch({
     onOpenChange,
     onFilterChange,
     onSelect,
+    onFirstResultSelect,
 }: BaseSearchProps) {
     const inputRef = useRef<HTMLInputElement>(null);
     const hasValue = value.length > 0;
@@ -77,10 +79,16 @@ export function BaseSearch({
                 onFilterChange(visibleTabs[nextIndex].id);
                 return;
             }
+            // Enter navigates to the first result immediately — no arrow-key click required
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                onFirstResultSelect?.();
+                return;
+            }
             if (open) return;
             if (e.key === 'ArrowUp' || e.key === 'ArrowDown') onOpenChange(true);
         },
-        [open, visibleTabs, activeFilter, onFilterChange, onOpenChange],
+        [open, visibleTabs, activeFilter, onFilterChange, onOpenChange, onFirstResultSelect],
     );
 
     useHotkeys(
@@ -114,7 +122,7 @@ export function BaseSearch({
                                     'e-text-sm e-text-white placeholder:e-text-heavy-metal-100',
                                     'e-overflow-hidden e-text-ellipsis',
                                 )}
-                                placeholder="Search for tokens, validators, programs, and accounts"
+                                placeholder="Search by block number, extrinsic hash, or account address"
                                 value={value}
                                 onBlur={() => onOpenChange(false)}
                                 onFocus={() => {
