@@ -30,6 +30,14 @@ export type SubstrateExtrinsic = {
     args: Record<string, unknown>;
 };
 
+export type SubstrateEvent = {
+    index: number;
+    section: string;
+    method: string;
+    data: Record<string, unknown>;
+    phase: 'initialization' | 'finalization' | { applyExtrinsic: number };
+};
+
 export type SubstrateBlock = {
     number: number;
     hash: string;
@@ -39,6 +47,7 @@ export type SubstrateBlock = {
     timestamp: number | null;
     author: string | null;
     extrinsics: SubstrateExtrinsic[];
+    events: SubstrateEvent[];
 };
 
 type BlockData = {
@@ -89,9 +98,10 @@ export async function fetchBlock(dispatch: Dispatch, url: string, blockNumber: n
             data = {};
             status = FetchStatus.Fetched;
         } else {
-            const [signedBlock, timestampCodec] = await Promise.all([
+            const [signedBlock, timestampCodec, rawEvents] = await Promise.all([
                 api.rpc.chain.getBlock(blockHash),
                 api.query.timestamp.now.at(blockHash),
+                api.query.system.events.at(blockHash),
             ]);
 
             const header = signedBlock.block.header;
@@ -130,9 +140,29 @@ export async function fetchBlock(dispatch: Dispatch, url: string, blockNumber: n
                 };
             });
 
+            const events: SubstrateEvent[] = (rawEvents as any).map((record: any, index: number) => {
+                const { phase, event } = record;
+                let decodedPhase: SubstrateEvent['phase'];
+                if (phase.isApplyExtrinsic) {
+                    decodedPhase = { applyExtrinsic: phase.asApplyExtrinsic.toNumber() };
+                } else if (phase.isFinalization) {
+                    decodedPhase = 'finalization';
+                } else {
+                    decodedPhase = 'initialization';
+                }
+                return {
+                    index,
+                    section: event.section,
+                    method: event.method,
+                    data: event.data.toHuman() as Record<string, unknown>,
+                    phase: decodedPhase,
+                };
+            });
+
             data = {
                 block: {
                     author,
+                    events,
                     extrinsics,
                     extrinsicsRoot: header.extrinsicsRoot.toHex(),
                     hash: blockHash.toHex(),

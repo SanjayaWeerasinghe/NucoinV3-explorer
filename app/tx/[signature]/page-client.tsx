@@ -20,6 +20,10 @@ import { BaseTable } from '@/app/shared/ui/Table';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
+type ExtrinsicOutcome =
+    | { success: true }
+    | { success: false; errorName: string | null; errorMessage: string };
+
 type FoundExtrinsic = {
     blockNumber: number;
     blockHash: string;
@@ -32,6 +36,7 @@ type FoundExtrinsic = {
     tip: bigint | null;
     isSigned: boolean;
     args: Record<string, unknown>;
+    outcome: ExtrinsicOutcome | null;
 };
 
 type SearchPhase =
@@ -46,6 +51,43 @@ type SearchPhase =
 
 const MAX_SCAN = 200;
 const BATCH = 20;
+
+async function findOutcome(
+    api: ApiPromise,
+    blockHash: string,
+    extrinsicIndex: number,
+): Promise<ExtrinsicOutcome | null> {
+    try {
+        const apiAt = await api.at(blockHash);
+        const events = await apiAt.query.system.events();
+        for (const record of events as any) {
+            const { event, phase } = record;
+            if (!phase.isApplyExtrinsic || phase.asApplyExtrinsic.toNumber() !== extrinsicIndex) continue;
+            if (event.section === 'system' && event.method === 'ExtrinsicSuccess') {
+                return { success: true };
+            }
+            if (event.section === 'system' && event.method === 'ExtrinsicFailed') {
+                const [dispatchError] = event.data;
+                if (dispatchError.isModule) {
+                    try {
+                        const decoded = api.registry.findMetaError(dispatchError.asModule);
+                        return {
+                            errorMessage: decoded.docs.join(' ') || `${decoded.section}.${decoded.name}`,
+                            errorName: `${decoded.section}.${decoded.name}`,
+                            success: false,
+                        };
+                    } catch {
+                        return { errorMessage: dispatchError.toString(), errorName: null, success: false };
+                    }
+                }
+                return { errorMessage: dispatchError.toString(), errorName: null, success: false };
+            }
+        }
+    } catch {
+        /* events unavailable for this block — leave outcome undetermined */
+    }
+    return null;
+}
 
 async function checkBlock(api: ApiPromise, hash: string, blockNumber: number): Promise<FoundExtrinsic | null> {
     try {
@@ -63,6 +105,7 @@ async function checkBlock(api: ApiPromise, hash: string, blockNumber: number): P
                 acc[argNames[j] ?? `arg${j}`] = arg.toHuman();
                 return acc;
             }, {});
+            const outcome = isSigned ? await findOutcome(api, blockHash.toHex(), i) : null;
             return {
                 args,
                 blockHash: blockHash.toHex(),
@@ -72,6 +115,7 @@ async function checkBlock(api: ApiPromise, hash: string, blockNumber: number): P
                 isSigned,
                 method: method.method,
                 nonce: isSigned ? ext.nonce.toNumber() : null,
+                outcome,
                 section: method.section,
                 signer: isSigned ? ext.signer.toString() : null,
                 tip: isSigned ? BigInt(ext.tip.toString()) : null,
@@ -246,6 +290,27 @@ export function ExtrinsicDetailsPageClient({ params: { signature: hash } }: Prop
                             {ext.blockNumber}-{ext.index}
                         </BaseTable.Cell>
                     </BaseTable.Row>
+                    {ext.outcome && (
+                        <BaseTable.Row>
+                            <BaseTable.Cell className="e-w-full">Status</BaseTable.Cell>
+                            <BaseTable.Cell className="e-text-right">
+                                {ext.outcome.success ? (
+                                    <Badge className="e-bg-green-700 e-text-white">Success</Badge>
+                                ) : (
+                                    <Badge className="e-bg-red-700 e-text-white">Failed</Badge>
+                                )}
+                            </BaseTable.Cell>
+                        </BaseTable.Row>
+                    )}
+                    {ext.outcome && !ext.outcome.success && (
+                        <BaseTable.Row>
+                            <BaseTable.Cell className="e-w-full">Error</BaseTable.Cell>
+                            <BaseTable.Cell className="e-text-right e-font-mono e-text-xs e-break-all e-text-red-400">
+                                {ext.outcome.errorName ? `${ext.outcome.errorName}: ` : ''}
+                                {ext.outcome.errorMessage}
+                            </BaseTable.Cell>
+                        </BaseTable.Row>
+                    )}
                     <BaseTable.Row>
                         <BaseTable.Cell className="e-w-full">Pallet</BaseTable.Cell>
                         <BaseTable.Cell className="e-text-right">
