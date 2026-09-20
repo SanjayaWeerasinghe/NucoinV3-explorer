@@ -6,7 +6,6 @@ import { TableCardBody } from '@components/common/TableCardBody';
 import { TimestampToggle } from '@components/common/TimestampToggle';
 import { LiveExtrinsicsStatsCard } from '@components/LiveTransactionStatsCard';
 import { StatsNotReady } from '@components/StatsNotReady';
-import { useApi } from '@providers/api';
 import { useCluster } from '@providers/cluster';
 import { StatsProvider } from '@providers/stats';
 import {
@@ -20,7 +19,6 @@ import { displayTimestamp } from '@utils/date';
 import { slotsToHumanString } from '@utils/index';
 import { percentage } from '@utils/math';
 import { pickClusterParams } from '@utils/url';
-import { ApiPromise } from '@polkadot/api';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -29,6 +27,7 @@ import { Activity, Box, ChevronLeft, ChevronRight, Clock, Layers, Zap } from 're
 import { Badge } from '@/app/components/shared/ui/badge';
 import { Card, CardBody, CardHeader, CardTitle } from '@/app/shared/ui/Card';
 import { useClusterPath } from '@utils/url';
+import type { IndexedBlock, BlocksCursor } from '@/app/shared/lib/indexer-db';
 
 export default function Page() {
     return (
@@ -289,143 +288,83 @@ function SessionProgressBar({ pct }: { pct: number }) {
     );
 }
 
-// ─── Recent Blocks — paginated ─────────────────────────────────────────────────
+// ─── Recent Blocks — paginated, backed by the indexed DB ──────────────────────
 
 const PAGE_SIZES = [25, 50, 100] as const;
 type PageSize = typeof PAGE_SIZES[number];
+const LIVE_POLL_MS = 6000;
 
-type BlockRow = {
-    number: number;
-    hash: string;
-    timestamp: number | null;
-    extrinsicCount: number;
-    author: string | null;
-};
-
-function extractAuraSlot(logs: any[]): bigint | null {
-    for (const log of logs) {
-        try {
-            if (log.isPreRuntime) {
-                const [engineId, data] = log.asPreRuntime;
-                if (engineId.toString() === 'aura') {
-                    const buf = Buffer.from(data.slice(2), 'hex');
-                    return buf.readBigUInt64LE(0);
-                }
-            }
-        } catch { /* ignore */ }
-    }
-    return null;
-}
-
-async function fetchBlockRow(api: ApiPromise, number: number): Promise<BlockRow | null> {
-    try {
-        const hash = await api.rpc.chain.getBlockHash(number);
-        if (hash.isEmpty) return null;
-        const [{ block }, tsCodec] = await Promise.all([
-            api.rpc.chain.getBlock(hash),
-            api.query.timestamp.now.at(hash),
-        ]);
-        const ts = Number(tsCodec.toString()) || null;
-        let author: string | null = null;
-        try {
-            const validators = await (api.query as any).aura?.authorities.at?.(hash);
-            if (validators) {
-                const slot = extractAuraSlot(block.header.digest.logs);
-                if (slot !== null) author = validators[Number(slot) % validators.length]?.toString() ?? null;
-            }
-        } catch { /* best-effort */ }
-        return { author, extrinsicCount: block.extrinsics.length, hash: hash.toHex(), number, timestamp: ts };
-    } catch {
-        return null;
-    }
+async function fetchBlocksPage(cursor: BlocksCursor, pageSize: PageSize) {
+    const params = new URLSearchParams({ pageSize: String(pageSize) });
+    if (cursor != null) params.set('cursor', String(cursor));
+    const res = await fetch(`/api/blocks?${params.toString()}`);
+    if (!res.ok) throw new Error(`Failed to load blocks (${res.status})`);
+    return res.json() as Promise<{ rows: IndexedBlock[]; nextCursor: BlocksCursor }>;
 }
 
 function RecentBlocksCard() {
     const { status: clusterStatus } = useCluster();
-    const { api } = useApi();
     const searchParams = useSearchParams();
 
-    const [connected, setConnected] = useState(false);
+    const [blocks, setBlocks] = useState<IndexedBlock[]>([]);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
-    const [blocks, setBlocks] = useState<BlockRow[]>([]);
-    const [fetching, setFetching] = useState(false);
-    const [page, setPage] = useState(0);
+    const [fetching, setFetching] = useState(true);
     const [pageSize, setPageSize] = useState<PageSize>(25);
-    const [tip, setTip] = useState(0);
+    const [pageIndex, setPageIndex] = useState(0);
 
-    const apiRef = useRef<ApiPromise | null>(null);
-    const tipRef = useRef(0);
-    const pageRef = useRef(0);
-    const pageSizeRef = useRef<PageSize>(25);
+    const cursorStack = useRef<BlocksCursor[]>([null]);
     const fetchIdRef = useRef(0);
-    const unsubRef = useRef<(() => void) | undefined>(undefined);
 
-    const doFetch = useCallback(async (api: ApiPromise, currentTip: number, p: number, size: PageSize) => {
+    const load = useCallback(async (cursor: BlocksCursor, size: PageSize) => {
         const id = ++fetchIdRef.current;
         setFetching(true);
         try {
-            const from = Math.max(0, currentTip - p * size);
-            const to = Math.max(0, from - size + 1);
-            const nums: number[] = [];
-            for (let n = from; n >= to; n--) nums.push(n);
-            const rows = (await Promise.all(nums.map(n => fetchBlockRow(api, n)))).filter(Boolean) as BlockRow[];
+            const page = await fetchBlocksPage(cursor, size);
             if (fetchIdRef.current !== id) return;
-            setBlocks(rows);
+            setBlocks(page.rows);
+            setErrorMsg(null);
+        } catch (err: unknown) {
+            if (fetchIdRef.current !== id) return;
+            setErrorMsg(err instanceof Error ? err.message : 'Failed to load blocks');
         } finally {
             if (fetchIdRef.current === id) setFetching(false);
         }
     }, []);
 
-    const navigate = useCallback((newPage: number) => {
-        pageRef.current = newPage;
-        setPage(newPage);
-        if (apiRef.current) doFetch(apiRef.current, tipRef.current, newPage, pageSizeRef.current);
-    }, [doFetch]);
-
-    const changePageSize = useCallback((size: PageSize) => {
-        pageSizeRef.current = size;
-        setPageSize(size);
-        if (apiRef.current) doFetch(apiRef.current, tipRef.current, pageRef.current, size);
-    }, [doFetch]);
-
-    const start = useCallback(async (sharedApi: ApiPromise) => {
-        unsubRef.current?.();
-        apiRef.current = sharedApi;
-        setConnected(false);
-        setErrorMsg(null);
-        setPage(0);
-        pageRef.current = 0;
-
-        try {
-            const header = await sharedApi.rpc.chain.getHeader();
-            const initialTip = header.number.toNumber();
-            tipRef.current = initialTip;
-            setTip(initialTip);
-            setConnected(true);
-
-            await doFetch(sharedApi, initialTip, 0, pageSizeRef.current);
-
-            const unsub = await sharedApi.rpc.chain.subscribeNewHeads(async header => {
-                const newTip = header.number.toNumber();
-                if (newTip <= tipRef.current) return;
-                tipRef.current = newTip;
-                setTip(newTip);
-                if (pageRef.current === 0) doFetch(sharedApi, newTip, 0, pageSizeRef.current);
-            });
-            unsubRef.current = unsub as unknown as () => void;
-        } catch (err: unknown) {
-            setErrorMsg(err instanceof Error ? err.message : 'Failed to load blocks');
-        }
-    }, [doFetch]);
+    useEffect(() => {
+        load(null, pageSize);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     useEffect(() => {
-        if (!api) return;
-        start(api);
-        return () => { unsubRef.current?.(); };
-    }, [api, start]);
+        if (pageIndex !== 0) return;
+        const interval = setInterval(() => load(null, pageSize), LIVE_POLL_MS);
+        return () => clearInterval(interval);
+    }, [pageIndex, pageSize, load]);
+
+    const navigate = useCallback((newIndex: number) => {
+        setPageIndex(newIndex);
+        load(cursorStack.current[newIndex], pageSize);
+    }, [pageSize, load]);
+
+    const goOlder = useCallback(() => {
+        const lastRow = blocks[blocks.length - 1];
+        if (!lastRow) return;
+        const newIndex = pageIndex + 1;
+        if (cursorStack.current.length <= newIndex) cursorStack.current.push(lastRow.number);
+        else cursorStack.current[newIndex] = lastRow.number;
+        navigate(newIndex);
+    }, [pageIndex, blocks, navigate]);
+
+    const changePageSize = useCallback((size: PageSize) => {
+        setPageSize(size);
+        cursorStack.current = [null];
+        setPageIndex(0);
+        load(null, size);
+    }, [load]);
 
     if (clusterStatus === ClusterStatus.Failure) return null;
-    if (!connected && !errorMsg) {
+    if (blocks.length === 0 && fetching && !errorMsg) {
         return (
             <Card ui="dashkit" className="e-mb-6">
                 <CardHeader ui="dashkit">
@@ -438,13 +377,10 @@ function RecentBlocksCard() {
             </Card>
         );
     }
-    if (errorMsg) return <ErrorCard text={errorMsg} retry={() => api && start(api)} />;
+    if (errorMsg) return <ErrorCard text={errorMsg} retry={() => load(cursorStack.current[pageIndex], pageSize)} />;
 
-    const pageFrom = Math.max(0, tip - page * pageSize);
-    const pageTo = Math.max(0, pageFrom - pageSize + 1);
-    const totalPages = tip > 0 ? Math.ceil((tip + 1) / pageSize) : 1;
-    const isFirstPage = page === 0;
-    const isLastPage = pageTo === 0;
+    const isFirstPage = pageIndex === 0;
+    const isLastPage = blocks.length < pageSize;
 
     return (
         <Card ui="dashkit" className="e-mb-6">
@@ -452,7 +388,7 @@ function RecentBlocksCard() {
                 <div className="e-flex e-items-center e-justify-between e-flex-wrap e-gap-3">
                     <CardTitle as="h4" ui="dashkit">
                         <Box size={14} className="e-mr-1.5 e-inline-block e-align-middle" />
-                        Recent Blocks #{pageTo.toLocaleString()} — #{pageFrom.toLocaleString()}
+                        Recent Blocks
                         {isFirstPage && (
                             <span className="e-ml-2 e-inline-block e-h-2 e-w-2 e-rounded-full e-bg-green-500 e-animate-pulse e-align-middle" />
                         )}
@@ -510,9 +446,9 @@ function RecentBlocksCard() {
                                         )}
                                     </td>
                                     <td className="e-px-4 e-py-3 e-text-dk-gray-700 e-text-xs">
-                                        {b.timestamp ? displayTimestamp(b.timestamp, true) : '—'}
+                                        {b.timestamp ? displayTimestamp(new Date(b.timestamp).getTime(), true) : '—'}
                                     </td>
-                                    <td className="e-px-4 e-py-3 e-font-mono">{b.extrinsicCount}</td>
+                                    <td className="e-px-4 e-py-3 e-font-mono">{b.extrinsicsCount}</td>
                                     <td className="e-px-4 e-py-3 e-font-mono e-text-xs e-hidden md:e-table-cell">
                                         {b.author
                                             ? <span className="e-text-dk-gray-700">{b.author.slice(0, 8)}…{b.author.slice(-6)}</span>
@@ -531,7 +467,7 @@ function RecentBlocksCard() {
             {/* Pagination footer */}
             <div className="e-px-4 e-py-3 e-border-0 e-border-t e-border-solid e-border-dk-gray-700-dark e-flex e-items-center e-justify-between">
                 <button
-                    onClick={() => navigate(page - 1)}
+                    onClick={() => navigate(pageIndex - 1)}
                     disabled={isFirstPage || fetching}
                     className="e-flex e-items-center e-gap-1 e-px-3 e-py-1.5 e-rounded e-bg-dk-gray-800 hover:e-bg-dk-gray-700 e-text-dk-white e-text-sm e-transition-colors disabled:e-opacity-30 disabled:e-cursor-not-allowed"
                 >
@@ -539,15 +475,10 @@ function RecentBlocksCard() {
                     Newer
                 </button>
 
-                <span className="e-text-xs e-text-dk-gray-700">
-                    Page {page + 1} of ~{totalPages.toLocaleString()}
-                    <span className="e-ml-2 e-text-dk-gray-700 e-font-mono">
-                        (tip #{tip.toLocaleString()})
-                    </span>
-                </span>
+                <span className="e-text-xs e-text-dk-gray-700">Page {pageIndex + 1}</span>
 
                 <button
-                    onClick={() => navigate(page + 1)}
+                    onClick={goOlder}
                     disabled={isLastPage || fetching}
                     className="e-flex e-items-center e-gap-1 e-px-3 e-py-1.5 e-rounded e-bg-dk-gray-800 hover:e-bg-dk-gray-700 e-text-dk-white e-text-sm e-transition-colors disabled:e-opacity-30 disabled:e-cursor-not-allowed"
                 >

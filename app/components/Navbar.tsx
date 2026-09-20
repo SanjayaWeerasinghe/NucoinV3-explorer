@@ -2,12 +2,14 @@
 
 import { useDisclosure } from '@mantine/hooks';
 import { cn } from '@shared/utils';
-import { useClusterPath } from '@utils/url';
+import { pickClusterParams, useClusterPath } from '@utils/url';
 import Link from 'next/link';
-import { useSelectedLayoutSegments } from 'next/navigation';
+import { useSelectedLayoutSegments, useSearchParams } from 'next/navigation';
 import React, { ReactNode } from 'react';
-import { Menu } from 'react-feather';
+import { ChevronDown, Menu } from 'react-feather';
 
+import { Popover, PopoverContent, PopoverTrigger } from '@/app/components/shared/ui/popover';
+import { PALLETS } from '@/app/shared/model/pallets';
 import { NavbarItem, NavbarLink, NavbarList } from '@/app/shared/ui/Navbar';
 
 import { ClusterStatusButton } from './ClusterStatusButton';
@@ -70,6 +72,9 @@ export function Navbar({ children }: INavbarProps) {
                                 <Link href={blocksPath}>Blocks</Link>
                             </NavbarLink>
                         </NavbarItem>
+                        <NavbarItem>
+                            <PalletsDropdown active={selectedLayoutSegments[0] === 'pallet'} />
+                        </NavbarItem>
                     </NavbarList>
                 </div>
 
@@ -78,5 +83,31 @@ export function Navbar({ children }: INavbarProps) {
                 </div>
             </div>
         </nav>
+    );
+}
+
+function PalletsDropdown({ active }: { active: boolean }) {
+    const searchParams = useSearchParams();
+
+    return (
+        <Popover>
+            <PopoverTrigger
+                data-active={active ? 'true' : 'false'}
+                className="e-inline-flex e-cursor-pointer e-items-center e-gap-1 e-border-0 e-bg-transparent e-p-0 e-font-inherit e-block e-px-2 e-py-2.5 e-text-dk-gray-700 hover:e-text-dk-white data-[active=true]:e-text-dk-white"
+            >
+                Pallets <ChevronDown size={12} aria-hidden />
+            </PopoverTrigger>
+            <PopoverContent align="start" className="e-w-auto e-min-w-[14rem] e-p-1">
+                {PALLETS.map(pallet => (
+                    <Link
+                        key={pallet.section}
+                        href={pickClusterParams(`/pallet/${pallet.section}`, searchParams ?? undefined)}
+                        className="e-block e-rounded e-px-3 e-py-2 e-text-sm e-no-underline e-text-outer-space-200 hover:e-bg-outer-space-800 hover:e-text-white"
+                    >
+                        {pallet.label}
+                    </Link>
+                ))}
+            </PopoverContent>
+        </Popover>
     );
 }
